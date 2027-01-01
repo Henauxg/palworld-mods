@@ -21,7 +21,7 @@ Open the map in one of your bases, or use a travel point. The list is on the rig
 
 The mod refuses to travel while you ride, fight, are down, or are in a dungeon.
 
-To rename the base you are in, type `!base Ore mine` in chat. If nothing happens on a PC that joined the host, edit `data\bases.txt` in the installed mod's folder instead. Names are only kept on your own PC.
+To rename the base you are in, type `!base Ore mine` in chat. You can also edit `data\bases.txt` in the installed mod's folder. Names are only kept on your own PC.
 
 To also show the list in the inventory, set `enabled = true` under `inventory` in the config.
 

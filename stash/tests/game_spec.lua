@@ -160,6 +160,23 @@ function T.renames_the_chest_by_its_own_id()
     utility.GetGameSetting = function() return { MapObjectCustomNameMaxLength = 32 } end
     assert(G.longest_name(p.pawn) == 32)
 end
+function T.link_only_hears_its_own_messages()
+    local hooks, heard = {}, {}
+    RegisterHook = function(path, f) hooks[path:match("[^:]+$")] = f end
+    G.watch_link(function(c, text) heard[#heard + 1] = "host " .. text end, function(c, text) heard[#heard + 1] = "player " .. text end)
+    local real = controller.Transmitter
+    local transmitter = { GetOwner = function() return controller end }
+    local component = { GetOwner = function() return transmitter end }
+    function component:RequestChangeCustomName_ToServer(chest_id, text) hooks.RequestChangeCustomName_ToServer(self, chest_id, name(text)) end
+    function transmitter:GetMapObject() return component end
+    function transmitter:Debug_ReceiveLogTreasureBoxLocalPlayerAround_ToRequestPlayer(text) hooks.Debug_ReceiveLogTreasureBoxLocalPlayerAround_ToRequestPlayer(self, name(text)) end
+    controller.Transmitter, controller.HasAuthority, REMOTE = transmitter, function() return true end, false
+    G.send_to_host(controller, "a") G.send_to_player(controller, "b")
+    G.rename(controller, G.chests(controller.Pawn)[1], "[S] Wood")
+    REMOTE = true G.send_to_player(controller, "c") REMOTE = nil
+    controller.Transmitter = real
+    assert(table.concat(heard, "|") == "host a|player b", table.concat(heard, "|"))
+end
 function T.filter_requests_go_to_the_open_container()
     local calls = {}
     local real = controller.Transmitter

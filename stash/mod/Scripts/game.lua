@@ -6,6 +6,7 @@ local CHEST_BLUEPRINT = "/Game/Pal/Blueprint/MapObject/BuildObject/BP_BuildObjec
 local CHEST_COMPONENT = "_C:PalMapObjectItemChestParameter_GEN_VARIABLE"
 local FILTER_CATEGORY, FILTER_INDIVIDUAL = 0, 1
 local DEFAULT_LONGEST_NAME = 24
+local LINK_MARK = "stash1:"
 
 function G.log(message)
     print("[Stash] " .. tostring(message) .. "\n")
@@ -338,6 +339,36 @@ end
 function G.longest_name(world)
     local ok, longest = pcall(function() return library("PalUtility"):GetGameSetting(world).MapObjectCustomNameMaxLength end)
     return ok and math.type(longest) == "integer" and longest > 0 and longest or DEFAULT_LONGEST_NAME
+end
+
+-- The mods on two PCs talk through two game functions that carry a text and do nothing with it here: renaming a chest
+-- that doesn't exist, and showing a debug message.
+function G.send_to_host(controller, text)
+    controller.Transmitter:GetMapObject():RequestChangeCustomName_ToServer({ A = 0, B = 0, C = 0, D = 0 }, LINK_MARK .. text)
+end
+
+function G.send_to_player(controller, text)
+    controller.Transmitter:Debug_ReceiveLogTreasureBoxLocalPlayerAround_ToRequestPlayer(LINK_MARK .. text)
+end
+
+-- Calls on_host(controller, text) for a text from a player, and on_player(controller, text) for one from the host.
+function G.watch_link(on_host, on_player)
+    local function listen(path, transmitter_of, handler, wanted)
+        RegisterHook(path, function(self, first, second)
+            local ok, problem = pcall(function()
+                local text = unwrap(second or first):ToString()
+                if text:sub(1, #LINK_MARK) ~= LINK_MARK then return end
+                local controller = transmitter_of(unwrap(self)):GetOwner()
+                if valid(controller) and wanted(controller) then handler(controller, text:sub(#LINK_MARK + 1)) end
+            end)
+            if not ok then G.log("could not read a message from the other PC: " .. tostring(problem)) end
+        end)
+    end
+    listen("/Script/Pal.PalNetworkMapObjectComponent:RequestChangeCustomName_ToServer",
+        function(component) return component:GetOwner() end, on_host, G.is_host)
+    listen("/Script/Pal.PalNetworkTransmitter:Debug_ReceiveLogTreasureBoxLocalPlayerAround_ToRequestPlayer",
+        function(transmitter) return transmitter end, on_player,
+        function(controller) return controller:IsLocalPlayerController() end)
 end
 
 -- The game unloads chest blueprints nobody uses and loads them again at their normal size, so call this often.

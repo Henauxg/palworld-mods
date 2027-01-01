@@ -5,6 +5,7 @@ local game = require("game")
 local ui = require("ui")
 local labels = require("labels")
 local stock = require("stock")
+local wire = require("wire")
 
 local TICK_MS = 100
 local MOVES_PER_TICK = 8
@@ -22,6 +23,7 @@ local SAVE_EDITS_TICKS = 10   -- wait for more clicks in the keep list before sa
 local COUNT_TICKS = 10        -- how often an open panel counts again
 local STOCK_TICKS = math.max(1, config.low_stock_seconds) * 1000 // TICK_MS
 local MOST_FOUND = 10
+local HELLO_TICKS, HELLO_TRIES = 50, 10
 local LONGEST_BUTTON = 28
 local LISTS = { "Default", table.unpack(config.keep_lists) }
 local TAGS = { config.storage_tag, config.input_tag, config.requester_tag, config.personal_tag }
@@ -40,8 +42,24 @@ local waiting = {}            -- input and requester chests left to serve in thi
 local paused_until = {}       -- by chest key
 local outbox, next_say = {}, 0   -- { controller, text }: chat commands this PC still has to send to the host
 local side                    -- the open side panel, see show_panel
+local views = {}              -- the panel each player on another PC has from this host, by player key: { kind, window, path }
+local inbox = {}              -- { controller, message, from_host } from the other PC, handled on the next tick
+local hello = { tries = 0 }   -- { controller, tries, answered }: whether the host's mod answers this PC without chat
 local warned = {}             -- what was low in each base at the last check, as { item = count }
 local last_extra = {}         -- what each requester chest had too much of in the last sweep, as text
+
+-- `player.client` means the request came from the mod on another PC, so what it shows goes back there.
+local function send_to_player(player, message) game.send_to_player(player.controller, wire.encode(message)) end
+
+local function add_text(player, window, text, style)
+    if player.client then return send_to_player(player, { type = "add", window = window, text = text, style = style }) end
+    ui.add(window, text, style)
+end
+
+-- True when this PC joined a host whose mod answers without chat.
+local function is_linked(player)
+    return player.remote and hello.answered and game.valid(hello.controller)
+end
 
 -- Answers the player. Chat gets one line, or a block between dashes when `answer.block` is set.
 -- After a button the details go to the window, and chat only gets the summary.
@@ -51,11 +69,11 @@ local function report(player, answer)
     local title = player.name .. " > " .. labels[player.command]
     local line = title .. ": " .. answer.summary
     local details = {}
-    if player.panel then ui.add(player.panel, answer.summary, answer.style) end
+    if player.panel then add_text(player, player.panel, answer.summary, answer.style) end
     for _, section in ipairs(answer.sections or {}) do
         if player.panel then
-            ui.add(player.panel, section.text .. " (" .. #section.items .. ")", section.style)
-            ui.add(player.panel, table.concat(section.items, "\n"), "text")
+            add_text(player, player.panel, section.text .. " (" .. #section.items .. ")", section.style)
+            add_text(player, player.panel, table.concat(section.items, "\n"), "text")
         elseif not section.window_only then
             details[#details + 1] = section.text .. ": " .. table.concat(section.items, ", ")
         end
@@ -193,12 +211,15 @@ local takes_text = { keep = true, use = true, find = true, warn = true }
 for command in pairs(sends_open_chest) do takes_text[command] = true end
 
 local function showing(player, kind)
+    if player.client then return views[player.key] ~= nil and views[player.key].kind == kind end
     return side and side.live and side.kind == kind and side.key == player.key and ui.panel_open(side.window)
 end
 
 -- Draws the player's panel again after a command changed what it shows.
 local function reopen(player, kind)
-    if showing(player, kind) then PANELS[kind].open(player, side.window) end
+    if not showing(player, kind) then return end
+    player.again = true
+    PANELS[kind].open(player, (player.client and views[player.key] or side).window)
 end
 
 -- Stores what is above the list's maximums, then calls finish(stored, left), where left had no chest.
@@ -418,6 +439,7 @@ local function is_requester(chest) return kind(chest) == "requester" end
 local function open_container(player, name)
     local sent = name:match("^#(%x+)$")
     if sent then return sent:upper() end
+    if player.client and name == "" then return player.container end
     if name == "" then return game.open_container(player) end
 end
 
@@ -823,31 +845,34 @@ local function send_ranges(controller, changes, id)
     if line then send(controller, line) end
 end
 
--- Saves the rows that changed in a keep list or a request list.
-local function save_ranges(changed)
-    local ranges, changes = load_ranges(side.path) or {}, {}
-    for index in pairs(changed) do
-        local row = side.rows[index]
+-- Saves changed rows of a keep list or a request list. Also returns the changes as { item = range or false }.
+local function save_ranges(path, rows)
+    local ranges, changes = load_ranges(path) or {}, {}
+    for _, row in ipairs(rows) do
         local range = not row.dropped and { min = row.min, max = row.max } or nil
         ranges[row.item], changes[row.item] = range, range or false
     end
-    local ok, problem = keep_lists.save(side.path, ranges)
-    if ok and side.remote then send_ranges(side.controller, changes, side.list) end
-    return ok, problem
+    local ok, problem = keep_lists.save(path, ranges)
+    return ok, problem, changes
 end
 
-local function save_amounts(changed)
-    local amounts = planner.limits(load_ranges(side.path) or {})
-    for index in pairs(changed) do amounts[side.rows[index].item] = side.rows[index].warn end
-    return keep_lists.save(side.path, planner.exactly(amounts))
+local function save_amounts(path, rows)
+    local amounts = planner.limits(load_ranges(path) or {})
+    for _, row in ipairs(rows) do amounts[row.item] = row.warn end
+    return keep_lists.save(path, planner.exactly(amounts))
 end
 
 local function save_edits()
     if not side or not next(side.changed) then return end
-    local changed = side.changed
+    local rows = {}
+    for index in pairs(side.changed) do rows[#rows + 1] = side.rows[index] end
     side.changed = {}
-    local ok, problem = PANELS[side.kind].save(changed)
     ui.clear(side.window)
+    if side.linked then
+        return game.send_to_host(side.controller, wire.encode({ type = "save", kind = side.kind, rows = rows }))
+    end
+    local ok, problem, changes = PANELS[side.kind].save(side.path, rows)
+    if ok and side.remote then send_ranges(side.controller, changes, side.list) end
     if not ok then return ui.add(side.window, "Could not save: " .. tostring(problem), "problem") end
     ui.add(side.window, "Saved", "good")
 end
@@ -876,6 +901,11 @@ end
 
 -- details: { path, list, container }, for the panels that need them.
 local function show_panel(player, kind, window, content, details)
+    if player.client then
+        views[player.key] = { kind = kind, window = window, path = details.path }
+        return send_to_player(player, { type = "open", kind = kind, window = window, content = content,
+            container = details.container, again = player.again == true })
+    end
     side = { kind = kind, window = window, key = player.key, controller = player.controller, remote = player.remote,
         rows = content.rows or {}, changed = {}, live = true, path = details.path, list = details.list,
         container = details.container }
@@ -925,13 +955,13 @@ local function is_open_requester(player, container)
     end
 end
 
--- Another PC can't read the host's lists or suggest names, so there the panel only has the buttons.
+-- A PC that gets no answers from the host's mod can't show lists or suggest names, so there the panel only has buttons.
 local function open_setup(player, window)
-    local container = game.open_container(player)
+    local container = open_container(player, "")
     local chest, problem
     if not player.remote then
         chest, problem = find_chest(player, "", container, any)
-        if not chest then return ui.add(window, container and problem or "Could not tell which chest is open.", "problem") end
+        if not chest then return add_text(player, window, container and problem or "Could not tell which chest is open.", "problem") end
     end
     local names, rows = {}, nil
     for i, tag in ipairs({ config.storage_tag, config.input_tag, config.requester_tag }) do
@@ -959,7 +989,7 @@ end
 
 local function open_stock(player, window)
     local found, chests = stock_in(player, is_storage)
-    if not found then return ui.add(window, "You are not in your base.", "problem") end
+    if not found then return add_text(player, window, "You are not in your base.", "problem") end
     local base = game.base_of(player)
     local rows, amounts = {}, load_amounts(base)
     for item in pairs(amounts) do found[item] = found[item] or { total = 0, places = {} } end
@@ -1065,18 +1095,28 @@ end
 -- What another PC does itself. It sends every other command to the host.
 local ON_OTHER_PC = { keep = update_remote_keep, use = use_remote_list, help = commands.help }
 
+-- Asks the host's mod to run a command and to show the answer on this PC.
+local function ask_host(player, request)
+    local command = request.command
+    local container = (PANELS[command] or sends_open_chest[command]) and game.open_container(player) or nil
+    game.send_to_host(player.controller, wire.encode({ type = "run", command = command, window = request.panel,
+        name = request.name, container = container }))
+end
+
 local function handle(request)
     local controller, command = request.controller or game.local_controller(), request.command
     if not game.valid(controller) then return end
     local player = game.player(controller)
     if not player then return end
     player.panel, player.command, player.remote = request.panel, command, not game.is_host(controller)
-    save_edits()
+    player.client, player.container = request.client, request.container
+    if not player.client then save_edits() end
     local view = request.panel and PANELS[command]
+    if view and not player.client and showing(player, command) and side.window == request.panel then return ui.close_panel() end
+    if is_linked(player) and command ~= "help" then return ask_host(player, request) end
     if view and not (player.remote and view.host_only) then
-        if showing(player, command) and side.window == request.panel then return ui.close_panel() end
         local ok, problem = pcall(view.open, player, request.panel)
-        if not ok then ui.add(request.panel, tostring(problem), "problem") end
+        if not ok then add_text(player, request.panel, tostring(problem), "problem") end
         return
     end
     if player.remote and not ON_OTHER_PC[command] then
@@ -1088,6 +1128,81 @@ local function handle(request)
     local run = player.remote and ON_OTHER_PC[command] or commands[command]
     local ok, problem = pcall(run, player, request.name or "")
     if not ok then refuse(player, "Error: " .. tostring(problem)) end
+end
+
+-- The rows another PC sent, without anything a list file can't hold.
+local function checked_rows(rows)
+    local function amount(value, least) return math.type(value) == "integer" and value >= least and value or nil end
+    local good = {}
+    for _, row in ipairs(type(rows) == "table" and rows or {}) do
+        local item = type(row) == "table" and type(row.item) == "string" and row.item:match("^[%w_]+$")
+        local min = item and amount(row.min, 0)
+        local max = min and amount(row.max, min)
+        if item then
+            good[#good + 1] = { item = item, min = min or 0, max = max, dropped = row.dropped == true, warn = amount(row.warn, 1) }
+        end
+    end
+    return good
+end
+
+local function text_or_nil(value) return type(value) == "string" and value or nil end
+
+-- On the host: what the mod on another PC asks.
+local function answer_client(controller, message)
+    if message.type == "hello" then
+        return game.send_to_player(controller, wire.encode({ type = "hello" }))
+    elseif message.type == "run" then
+        local command = text_or_nil(message.command)
+        if not (command and (commands[command] or PANELS[command])) then return end
+        handle({ command = command, controller = controller, panel = text_or_nil(message.window),
+            name = text_or_nil(message.name), container = text_or_nil(message.container), client = true })
+    elseif message.type == "save" then
+        local player = game.player(controller)
+        local view = player and views[player.key]
+        if not view or view.kind ~= message.kind then return end
+        player.client = true
+        local ok, problem = PANELS[view.kind].save(view.path, checked_rows(message.rows))
+        add_text(player, view.window, ok and "Saved" or "Could not save: " .. tostring(problem), ok and "good" or "problem")
+    end
+end
+
+-- On a PC that joined: what the host's mod wants shown.
+local function show_from_host(controller, message)
+    if message.type == "hello" then
+        if not hello.answered then game.log("the host's mod answers without chat") end
+        hello.answered = true
+    elseif message.type == "add" then
+        ui.add(message.window, message.text, message.style)
+    elseif message.type == "open" then
+        local player = game.player(controller)
+        if not player then return end
+        player.remote = not game.is_host(controller)
+        if message.again and not showing(player, message.kind) then return end    -- closed in the meantime
+        for _, row in ipairs(message.content.rows or {}) do row.name = game.item_name(player.pawn, row.item) end
+        show_panel(player, message.kind, message.window, message.content, { container = message.container })
+        side.linked = true
+    end
+end
+
+local function read_inbox()
+    while inbox[1] do
+        local entry = table.remove(inbox, 1)
+        if game.valid(entry.controller) then
+            local ok, problem = pcall(entry.from_host and show_from_host or answer_client, entry.controller, entry.message)
+            if not ok then game.log("a message from the other PC failed: " .. tostring(problem)) end
+        end
+    end
+end
+
+-- Asks the host's mod for an answer until it gives one. The host asks itself, which shows in the log that both
+-- directions work.
+local function say_hello()
+    local controller = game.local_controller()
+    if not controller then return end
+    if not game.valid(hello.controller) then hello = { controller = controller, tries = 0 } end
+    if hello.answered or hello.tries >= HELLO_TRIES then return end
+    hello.tries = hello.tries + 1
+    game.send_to_host(controller, wire.encode({ type = "hello" }))
 end
 
 local function advance(owner, job)
@@ -1118,6 +1233,14 @@ end
 
 local function on_tick()
     tick = tick + 1
+    read_inbox()
+    if tick % HELLO_TICKS == 0 then
+        local ok, problem = pcall(say_hello)
+        if not ok then
+            hello.tries = HELLO_TRIES
+            game.log("could not reach the host's mod: " .. tostring(problem))
+        end
+    end
     while requests[1] and tick >= (requests[1].due or 0) do handle(table.remove(requests, 1)) end
     if side and next(side.changed) and tick >= side.due then save_edits() end
     if side and side.live and tick % COUNT_TICKS == 0 then
@@ -1175,6 +1298,17 @@ RegisterHook("/Script/Pal.PalPlayerController:EnterChat_Receive", function(self,
     end)
     if not ok then game.log("chat command failed: " .. tostring(problem)) end
 end)
+
+local function receive(from_host)
+    return function(controller, text)
+        local message, problem = wire.decode(text)
+        if type(message) ~= "table" then return game.log("unreadable message from the other PC: " .. tostring(problem)) end
+        inbox[#inbox + 1] = { controller = controller, message = message, from_host = from_host }
+    end
+end
+
+local linked, trouble = pcall(game.watch_link, receive(false), receive(true))
+if not linked then game.log("other PCs have to use chat: " .. tostring(trouble)) end
 
 game.watch_chests()
 

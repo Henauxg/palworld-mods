@@ -16,7 +16,7 @@ local function boot()
         places = function() return copy(w.bases), copy(w.points) end,
         travel = function(_, id) w.travelled[#w.travelled + 1] = id return not w.refuse end,
         watch_travel = function(f) w.visit = f end, watch_chat = function(f) w.chat = f end,
-        tell = function(_, t) w.said[#w.said + 1] = t end,
+        tell = function(_, t) if w.joined then return false end w.said[#w.said + 1] = t return true end,
     }
     package.loaded.ui = { start = function(h) w.ui = h end, refresh = function() w.refreshes = w.refreshes + 1 end, tick = function() end, close_map = function() w.closed = (w.closed or 0) + 1 end }
     package.loaded.store = nil
@@ -99,6 +99,11 @@ function T.chat_renames_the_base_the_player_is_in()
     assert(#w.said == count)
     w.here = nil
     assert(w.say("!base Nope"):find("not in your base") and w.files["bases.txt"].A == "Été = bon")
+end
+function T.a_pc_that_joined_answers_above_the_list()
+    local w = boot()
+    w.joined = true w.say("!base Ore")
+    assert(#w.said == 0 and w.ui.list().note == "This base is now called Ore." and w.files["bases.txt"].A == "Ore")
 end
 function T.click_travels_once()
     local w = boot()

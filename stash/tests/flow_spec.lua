@@ -11,7 +11,7 @@ local function boot(opts)
     local host, friend = { id = "host" }, { id = "friend" }
     w.friend = friend
     local game = {
-        log = function() end, valid = function(o) return o ~= nil end, unwrap = function(v) return v end,
+        log = function(t) w.log = t end, valid = function(o) return o ~= nil end, unwrap = function(v) return v end,
         local_controller = function() return host end, is_host = function() return w.host end,
         say = function(_, t) w.sent[#w.sent + 1] = t end,
         player = function(c) return { controller = c, key = c.id, name = c.id, pawn = {} } end,
@@ -33,6 +33,9 @@ local function boot(opts)
         accept_everything = function(_, c) w.asked = "all" c.real.individual, c.real.off = false, {} end,
         rename = function(_, c, name) if not w.broken then c.real.name = name end end, name_of = function(_, c) return c.real.name end,
         longest_name = function() return 24 end,
+        watch_link = function(on_host, on_player) w.on_host, w.on_player = on_host, on_player end,
+        send_to_host = function(c, t) w.asks = (w.asks or 0) + 1 if w.to_host then w.to_host(c, t) end end,
+        send_to_player = function(c, t) if w.to_player then w.to_player(c, t) end end,
         locked_for = function(c) return c.real.locked == true end,
         item_name = function(_, item) return item end,
         open_container = function(p) return p.controller == host and w.window or nil end,
@@ -55,6 +58,10 @@ local function boot(opts)
         save = function(p, k) lists[p] = real.format(k) return true end }
     function w.list(key)
         for path, text in pairs(lists) do if path:find("keep_" .. key .. ".txt", 1, true) then return (text:gsub("^#.-\n", ""):gsub("\n", ";")) end end
+    end
+    w.me = host
+    function w.list_file(name)
+        for path, text in pairs(lists) do if path:find(name .. ".txt", 1, true) then return (text:gsub("^#.-\n", ""):gsub("\n", ";")) end end
     end
     w.panel = {}
     package.loaded.ui = { start = function(h)
@@ -393,6 +400,70 @@ function T.keep_list_puts_problems_first_and_counts_live()
     assert(w.updates == 1 and w.rows[1].name == "C" and w.rows[1].have == 5)
     w.rows = nil w.bag[3].count = 6 w.run() w.bag[3].count = 7 w.run()
     assert(w.updates == 2, "counting stops after the window closed")
+end
+-- Two PCs: the first world is the host, the second the friend's PC that joined it.
+local function two_pcs()
+    local function world()
+        return { bag = { slot(0, "Wood", 50), slot(1) }, chests = {
+            { key = "R1", name = "ammo [R]", slots = { slot(0, "Wood", 60) } }, { key = "S1", name = "[S]", slots = { slot(0, "Wood", 90), slot(1) } } } }
+    end
+    local host, pc = boot(world()), boot(world())
+    pc.host = false
+    pc.to_host = function(_, text) host.on_host(host.friend, text) end
+    host.to_player = function(c, text) assert(c == host.friend) pc.on_player(pc.me, text) end
+    for _, c in ipairs(pc.chests) do c.name = "" end
+    pc.run(60) host.run(2) pc.run(2)
+    function pc.ask(...) pc.click(...) host.run() pc.run(2) end
+    return host, pc
+end
+function T.linked_pc_shows_the_hosts_panels()
+    local host, pc = two_pcs()
+    pc.ask("stock", "inventory")
+    assert(pc.content.title == "Base stock" and #pc.rows == 1 and pc.rows[1].have == 90 and not host.rows and #pc.sent == 0)
+    pc.row("warnup", 1) pc.run() host.run(2) pc.run(2)
+    assert(pc.panel[#pc.panel] == "good=Saved" and host.list_file("stock_base") == "Wood = 10;", pc.panel[#pc.panel])
+    pc.ask("stock", "inventory") assert(pc.rows == nil, "the same button closes it")
+    pc.window = "R1" pc.ask("setup")
+    assert(pc.content.lines[2].buttons[1].text == "[S] Wood" and #pc.rows == 0)
+    pc.ask("add") assert(pc.rows[1].have == 60 and pc.rows[1].min == 60, "the open panel follows")
+    pc.row("maxup", 1) pc.run() host.run(2)
+    assert(host.list_file("request_R1") == "Wood = 60-70;")
+    pc.ask("storage") assert(host.chests[1].name == "[S] Wood" and pc.panel[#pc.panel]:find("now '[S] Wood'", 1, true))
+    assert(host.last():find("^friend: friend > Name it"), "one line in chat, like on the host")
+    pc.window = nil pc.run() assert(pc.rows == nil, "closing the chest closes the panel")
+    host.type(host.friend, "!stock") pc.run(2) assert(pc.rows == nil)
+end
+function T.linked_pc_uses_the_hosts_keep_lists()
+    local host, pc = two_pcs()
+    pc.ask("edit") pc.ask("keep")
+    assert(#pc.rows == 1 and host.list("friend") == "Wood = 50;" and next(pc.lists) == nil and #pc.sent == 0)
+    pc.row("minup", 1) pc.ask("use", "chest", 3)
+    assert(host.list("friend") == "Wood = 60;" and pc.content.title == "Keep list: Boss fight" and #pc.rows == 0, "edits are saved before the switch")
+    pc.ask("deposit") assert(pc.panel[#pc.panel]:find("Boss fight list is empty"), pc.panel[#pc.panel])
+    pc.press("F8") host.run() assert(host.last():find("added 1 kind of item"), host.last())
+    pc.click("help") assert(#pc.panel > 2)
+end
+function T.without_an_answer_chat_is_used()
+    local w = boot({ bag = {}, chests = {} })
+    w.host = false w.run(2000) assert(w.asks == 10)
+    w.click("stock") assert(w.sent[1] == "!stock" and w.asks == 10)
+end
+function T.host_checks_the_link_with_itself()
+    local w = boot({ bag = {}, chests = {} })
+    w.to_host, w.to_player = function(c, t) w.on_host(c, t) end, function(c, t) w.on_player(c, t) end
+    w.run(200) assert(w.asks == 1 and w.log == "the host's mod answers without chat", w.log)
+    w.click("stock") assert(w.asks == 1 and w.content)
+end
+function T.host_ignores_bad_messages()
+    local wire = require("wire")
+    local host = two_pcs()
+    local function get(message) host.on_host(host.friend, wire.encode(message)) host.run() end
+    host.on_host(host.friend, "garbage") host.run()
+    get({}) get({ type = "run" }) get({ type = "run", command = "nope" }) get({ type = "save", kind = "stock", rows = {} })
+    assert(#host.said == 0)
+    get({ type = "run", command = "stock", window = "chest" })
+    get({ type = "save", kind = "stock", rows = { { item = "../x", warn = 5 }, { item = "Wood", warn = -5 }, { item = "Ore", warn = 7 }, 3 } })
+    assert(host.list_file("stock_base") == "Ore = 7;", host.list_file("stock_base"))
 end
 -- Every button in the open panel, as "command" or "command:text".
 local function panel_buttons(w)

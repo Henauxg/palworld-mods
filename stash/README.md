@@ -61,7 +61,9 @@ Answers start with the player's name and the action. A button puts the details i
 
 The inventory and chest windows have buttons for these actions, with their keys. Long answers open beside the buttons. Click Close to close them. "Replace with what it holds" needs a second click within 5 seconds. Set `enabled = false` under `buttons` in the config to remove them.
 
-A player who joins the host can install the mod too. Their keys and buttons then send the chat commands for them. Their PC keeps its own copy of their keep lists for the panel. Base stock answers in chat there, and Chest setup has the buttons but no `[R]` rows, because those lists are on the host. Changes they type in chat don't reach that copy, so they should use the panel or the chat command, and not both.
+A player who joins the host can install the mod too, and then gets the same buttons and panels. The host's mod does the work and keeps all the lists. The two mods talk directly, without chat.
+
+If the host's mod doesn't answer in the first minute, the buttons send chat commands instead. Base stock then answers in chat, Chest setup has no `[R]` list, and that PC keeps its own copy of the keep lists. The log says "the host's mod answers without chat" when the direct way works. The host's own log says it too, because the host checks it with itself.
 
 Chests are set up by their custom name:
 

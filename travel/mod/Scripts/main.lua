@@ -167,23 +167,28 @@ local function remember(location_id)
     ui.refresh()
 end
 
+-- In chat when this PC can, and otherwise above the list.
+local function answer(player, text)
+    if not game.tell(player, text) then say(text) end
+end
+
 local function rename_base(name)
     local player, bases, _, here = read(false)
     if not player then
         player = game.player()
-        return player and game.tell(player, "You are not in your base.")
+        return player and answer(player, "You are not in your base.")
     end
     name = name:gsub("%c", " "):match("^%s*(.-)%s*$")
     if name == "" or not utf8.len(name) or utf8.len(name) > LONGEST_BASE_NAME then
-        return game.tell(player, "Type " .. config.chat_prefix .. "base and a name of up to " .. LONGEST_BASE_NAME .. " letters.")
+        return answer(player, "Type " .. config.chat_prefix .. "base and a name of up to " .. LONGEST_BASE_NAME .. " letters.")
     end
     for _, base in ipairs(bases) do
-        if base.id ~= here and base.name == name then return game.tell(player, "Another base has that name.") end
+        if base.id ~= here and base.name == name then return answer(player, "Another base has that name.") end
     end
     local names = store.load_names(NAMES)
     names[here] = name
     local ok, problem = store.save_names(NAMES, names)
-    game.tell(player, ok and "This base is now called " .. name .. "." or "Could not save the name: " .. tostring(problem))
+    answer(player, ok and "This base is now called " .. name .. "." or "Could not save the name: " .. tostring(problem))
     ui.refresh()
 end
 

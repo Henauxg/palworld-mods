@@ -81,9 +81,17 @@ function T.chat_from_this_pc_is_heard_and_answered_by_the_host()
     hooks.EnterChat_Receive(controller, name("!base Ore"))
     hooks.EnterChat_Receive({ IsLocalPlayerController = function() return false end }, name("!base No"))
     assert(#heard == 1 and heard[1] == "!base Ore")
+    controller.HasAuthority = function() return true end
+    hooks.BroadcastChatMessage({}, { SenderPlayerUId = id(5), Message = name("!base Ore") })
+    assert(#heard == 1, "the host heard it already")
+    controller.HasAuthority = function() return false end
+    hooks.BroadcastChatMessage({}, { SenderPlayerUId = id(6), Message = name("!base Theirs") })
+    hooks.BroadcastChatMessage({}, { SenderPlayerUId = id(5), Message = name("!base Mine") })
+    hooks.BroadcastChatMessage({}, {})
+    assert(#heard == 2 and heard[2] == "!base Mine")
     libraries.PalUtility.SendSystemToPlayerChat = function(_, _, text, to) said[#said + 1] = text .. to[1].A end
-    controller.HasAuthority = function() return true end G.tell(G.player(), "Hi")
-    controller.HasAuthority = function() return false end G.tell(G.player(), "Hi")
+    controller.HasAuthority = function() return true end assert(G.tell(G.player(), "Hi"))
+    controller.HasAuthority = function() return false end assert(not G.tell(G.player(), "Hi"))
     assert(#said == 1 and said[1] == "[Travel] Hi5")
 end
 function T.hooks_report_the_destination()

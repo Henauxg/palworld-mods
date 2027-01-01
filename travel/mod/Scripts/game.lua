@@ -158,21 +158,37 @@ function G.travel(player, location_id)
     return true
 end
 
--- Calls `heard(text)` for every chat message the player on this PC sends.
+-- Calls `heard(text)` for every chat message the player on this PC sends. The first hook only runs on the host.
+-- A PC that joined hears its own message when the host passes it on to everyone.
 function G.watch_chat(heard)
-    RegisterHook("/Script/Pal.PalPlayerController:EnterChat_Receive", function(self, message)
-        local ok, problem = pcall(function()
-            if unwrap(self):IsLocalPlayerController() then heard(unwrap(message):ToString()) end
+    local checked = false
+    local function hook(path, read)
+        local ok, problem = pcall(RegisterHook, path, function(...)
+            local fine, text = pcall(read, ...)
+            if not fine then return G.log("could not read a chat message: " .. tostring(text)) end
+            if text then heard(text) end
         end)
-        if not ok then G.log("could not read a chat message: " .. tostring(problem)) end
+        if not ok then G.log("can't watch " .. path .. ": " .. tostring(problem)) end
+    end
+    hook("/Script/Pal.PalPlayerController:EnterChat_Receive", function(self, message)
+        if unwrap(self):IsLocalPlayerController() then return unwrap(message):ToString() end
+    end)
+    hook("/Script/Pal.PalGameStateInGame:BroadcastChatMessage", function(_, message)
+        local player, chat = G.player(), unwrap(message)
+        local own = player and guid_key(chat.SenderPlayerUId) == player.key
+        local text = own and chat.Message:ToString()
+        if own and not checked then G.log("own chat messages can be read") end
+        checked = checked or own
+        return own and not player.controller:HasAuthority() and text or nil
     end)
 end
 
--- Answers the player in chat. Only the host's PC can.
+-- Answers the player in chat. Returns false on a PC that joined, because only the host can.
 function G.tell(player, text)
+    if not player.controller:HasAuthority() then return false end
     G.log(text)
-    if not player.controller:HasAuthority() then return end
     library("PalUtility"):SendSystemToPlayerChat(player.character, "[Travel] " .. text, { player.uid })
+    return true
 end
 
 -- Calls `visit(location_id)` whenever the player on this PC travels to a travel point, from the map or from this mod.
