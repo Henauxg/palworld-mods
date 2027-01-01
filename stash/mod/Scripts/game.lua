@@ -5,6 +5,7 @@ local CHEST_MODEL = "PalMapObjectItemChestModel"
 local CHEST_BLUEPRINT = "/Game/Pal/Blueprint/MapObject/BuildObject/BP_BuildObject_%s.BP_BuildObject_%s"
 local CHEST_COMPONENT = "_C:PalMapObjectItemChestParameter_GEN_VARIABLE"
 local FILTER_CATEGORY, FILTER_INDIVIDUAL = 0, 1
+local DEFAULT_LONGEST_NAME = 24
 
 function G.log(message)
     print("[Stash] " .. tostring(message) .. "\n")
@@ -170,15 +171,19 @@ local function chest_models()
     return models
 end
 
+local function custom_name(model, manager)
+    local owner = manager:FindModel(model:GetModelInstanceId())
+    return valid(owner) and owner:GetCustomName():ToString() or ""
+end
+
 local function describe(model, manager)
     local base = guid_key(model:GetBaseCampIdBelongTo())
     if base == NO_GUID then return nil end
-    local owner = manager:FindModel(model:GetModelInstanceId())
     return {
         key = guid_key(model:GetInstanceId()),
         base = base,
         model = model,
-        name = valid(owner) and owner:GetCustomName():ToString() or "",
+        name = custom_name(model, manager),
     }
 end
 
@@ -318,6 +323,21 @@ function G.accept_everything(controller, chest)
     local requests, id = controller.Transmitter:GetItem(), { ID = chest.container_id }
     requests:RequestChangeAllFilterCheck_ToServer(id)
     requests:RequestChangeFilterActivation_ToServer(id, FILTER_CATEGORY)
+end
+
+-- Asks the game to change a chest's custom name.
+function G.rename(controller, chest, name)
+    controller.Transmitter:GetMapObject():RequestChangeCustomName_ToServer(guid(chest.model:GetModelInstanceId()), name)
+end
+
+function G.name_of(world, chest)
+    return custom_name(chest.model, library("PalUtility"):GetMapObjectManager(world))
+end
+
+-- How many letters a chest's name can have.
+function G.longest_name(world)
+    local ok, longest = pcall(function() return library("PalUtility"):GetGameSetting(world).MapObjectCustomNameMaxLength end)
+    return ok and math.type(longest) == "integer" and longest > 0 and longest or DEFAULT_LONGEST_NAME
 end
 
 -- The game unloads chest blueprints nobody uses and loads them again at their normal size, so call this often.

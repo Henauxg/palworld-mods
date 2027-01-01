@@ -1,9 +1,9 @@
--- Buttons and the keep list panel, added to the chest and inventory windows.
+-- Buttons and side panels, added to the chest and inventory windows.
 --
 -- Nothing here keeps a reference to a widget: the game frees windows at any time, and touching a freed one crashes it.
 -- Code that needs a widget later keeps its path and looks it up again.
--- A button's own name says what it does: Stash_btn_<window>_<command>_<number>, or
--- Stash_row_<action>_<row>_<number> in the keep list.
+-- A button's own name says what it does: Stash_btn_<window>_<command>_<argument>_<number>,
+-- or Stash_row_<action>_<row>_<number> in a row of a panel.
 local config = require("config")
 local game = require("game")
 local labels = require("labels")
@@ -14,17 +14,15 @@ local BUTTON_ASSET = "/Game/Pal/Blueprint/UI/UserInterface/MainMenu/WBP_Menu_btn
 local BUTTON_CLASS = BUTTON_ASSET .. ".WBP_Menu_btn_C"
 local CLICK, HOVER = BUTTON_CLASS .. ":AnmEvent_Click", BUTTON_CLASS .. ":AnmEvent_Hover"
 local GAME_TEXT = "BP_PalTextBlock_C"
-local PANEL, EDITOR, DETAILS, CHEST_GROUP = "Stash_panel", "Stash_editor", "Stash_details", "Stash_chest_group"
+local PANEL, SIDE, DETAILS, ROWS = "Stash_panel", "Stash_side", "Stash_details", "Stash_rows"
 local SIDE_WIDTH, SIDE_MAX_HEIGHT = 600, 700
-local ROWS_PER_TICK = 2       -- a row has 6 buttons, and building all rows at once freezes the game for a moment
 local ATTACH_TRIES = 5
 local ATTACH_EVERY_TICKS = 3
-local CHEST_EVERY_TICKS = 5
 local DOUBLE_EVENT_S = 0.3    -- the game can report one click twice
 local ROW_DOUBLE_EVENT_S = 0.1
 local CONFIRM_S = 5
 local FILL, LEFT, CENTER, RIGHT = 0, 1, 2, 3
-local COLLAPSED, HIT_TEST_INVISIBLE, SELF_HIT_TEST_INVISIBLE = 1, 3, 4
+local COLLAPSED, HIT_TEST_INVISIBLE = 1, 3
 local DARK, LIT = { R = 0.02, G = 0.05, B = 0.07, A = 0.85 }, { R = 0.03, G = 0.3, B = 0.55, A = 0.95 }
 local ROW_BACKS = { { R = 0.03, G = 0.05, B = 0.07, A = 1 }, { R = 0.015, G = 0.025, B = 0.035, A = 1 } }
 local COLORS = {
@@ -39,14 +37,12 @@ local COLORS = {
 }
 
 local REPLACES_A_LIST = { request = true }
-local ONLY_SHOWS = { chest = true, help = true }
-local KEYS = { deposit = "deposit", refill = "refill", keep = "save_keep", request = "request" }
-local BUTTON_TEXT = { keep = "Add what I carry" }    -- other buttons use the command's label
+local ONLY_SHOWS = { help = true }
+local KEYS = { restock = "restock", deposit = "deposit", refill = "refill", keep = "save_keep", request = "request" }
 
-local ITEMS = { title = "My items", commands = { "deposit", "refill", "edit" } }
+local ITEMS = { title = "My items", commands = { "restock", "deposit", "refill", "edit", "stock" } }
 local GOLD = { title = "My gold", commands = { "storegold", "takegold" } }
-local CHEST = { title = "This chest", commands = { "chest", "request" }, name = CHEST_GROUP }
-local FILTER = { title = "Chest filter", commands = { "onlyitems", "onlytypes", "acceptall" } }
+local CHEST = { title = "This chest", commands = { "setup" } }
 local HELP = { commands = { "help" } }
 
 -- Answers longer than `lines_under_buttons` open beside the buttons.
@@ -55,7 +51,7 @@ local WINDOWS = {
         class = "WBP_ItemChest_C",
         path = "/Game/Pal/Blueprint/UI/MapObject/ItemChest/WBP_ItemChest.WBP_ItemChest_C",
         part = function(window) return window.WBP_IngameMenu_Chest end,
-        groups = { ITEMS, GOLD, FILTER, CHEST, HELP },
+        groups = { ITEMS, GOLD, CHEST, HELP },
         lines_under_buttons = 4,
     },
     inventory = {
@@ -67,7 +63,7 @@ local WINDOWS = {
     },
 }
 
-local on_command, on_row, is_requester
+local on_command, on_row
 local tick = 0
 local counter = 0
 local tries = {}              -- attempts left to add the panel, by window name
@@ -77,11 +73,12 @@ local hooked_address
 local last_click, armed = {}, {}
 local last_command = {}       -- by window name
 local details_open = {}       -- by window name
-local editor_window           -- name of the window the keep list was opened in
-local editor_closing = false
-local pending                 -- { rows, next }: keep list rows still to build
+local panel_window            -- name of the window the side panel was opened in
+local panel_paths = {}        -- paths of the windows that have it
+local panel_layout
+local panel_closing = false
+local pending                 -- { rows, next }: rows still to build
 local hovered                 -- path of the lit button
-local chest_windows = {}      -- set of paths
 local font_path               -- a game text to copy the font from; false when there is none
 local logged = {}
 
@@ -195,7 +192,7 @@ end
 
 -- The game's button is almost transparent and only catches the mouse. The look comes from the layers around it.
 -- With `key`, the text moves to the left and the key shows on the right. `key` may be "".
-local function create_button(tree, name, text, sides, ends, key)
+local function create_button(tree, name, text, sides, ends, key, color)
     local cell = create(tree, "/Script/UMG.Overlay", "Stash_cell")
     local back = create(tree, "/Script/UMG.Border", "Stash_back")
     add_layer(cell, back, FILL, FILL, 0, 0)
@@ -204,7 +201,7 @@ local function create_button(tree, name, text, sides, ends, key)
     local button = create(tree, BUTTON_CLASS, name)
     add_layer(cell, button, FILL, FILL, 0, 0)
     button:SetRenderOpacity(0.02)
-    local label = create_text(tree, "Stash_label", text, 10, COLORS.text)
+    local label = create_text(tree, "Stash_label", text, 10, color or COLORS.text)
     add_layer(cell, label, key and LEFT or CENTER, CENTER, sides, ends)
     label:SetVisibility(HIT_TEST_INVISIBLE)
     if key and key ~= "" then
@@ -215,9 +212,12 @@ local function create_button(tree, name, text, sides, ends, key)
     return cell
 end
 
-local function command_button(tree, window_name, command)
-    return create_button(tree, "Stash_btn_" .. window_name .. "_" .. command, BUTTON_TEXT[command] or labels[command],
-        8, 7, KEYS[command] and config.keys[KEYS[command]] or "")
+-- button: { command, text, arg, active }. `arg` is a number that comes back with the click.
+local function command_button(tree, window_name, button)
+    local command = button.command
+    return create_button(tree, string.format("Stash_btn_%s_%s_%d", window_name, command, button.arg or 0),
+        button.text or labels[command], 8, 7, KEYS[command] and config.keys[KEYS[command]] or "",
+        button.active and COLORS.good)
 end
 
 local function place_on(root, widget, x, order)
@@ -229,7 +229,7 @@ local function place_on(root, widget, x, order)
 end
 
 local function add_group(tree, column, window_name, group, first)
-    local box = create(tree, "/Script/UMG.VerticalBox", group.name or "Stash_group")
+    local box = create(tree, "/Script/UMG.VerticalBox", "Stash_group")
     column:AddChildToVerticalBox(box):SetPadding({ Left = 0, Top = first and 0 or 10, Right = 0, Bottom = 0 })
     if group.title then
         local heading = create(tree, "/Script/UMG.Border", "Stash_heading")
@@ -239,7 +239,7 @@ local function add_group(tree, column, window_name, group, first)
         box:AddChildToVerticalBox(heading):SetPadding({ Left = 0, Top = 0, Right = 0, Bottom = 4 })
     end
     for _, command in ipairs(group.commands) do
-        local button = command_button(tree, window_name, command)
+        local button = command_button(tree, window_name, { command = command })
         box:AddChildToVerticalBox(button):SetPadding({ Left = 0, Top = 0, Right = 0, Bottom = 4 })
     end
 end
@@ -270,22 +270,22 @@ local function on_click(self)
         last_click[action .. index] = now
         return on_row(action, math.tointeger(tonumber(index)))
     end
-    local window_name, command = name:match("^Stash_btn_(%a+)_(%a+)_%d+$")
+    local window_name, command, arg = name:match("^Stash_btn_(%a+)_(%a+)_(%d+)_%d+$")
     if not window_name then return end
-    local key = window_name .. command
+    local key = window_name .. command .. arg
     if now - (last_click[key] or -DOUBLE_EVENT_S) < DOUBLE_EVENT_S then return end
     last_click[key] = now
     local close = command == "close" or details_open[window_name] and ONLY_SHOWS[command] and last_command[window_name] == command
     last_command[window_name] = command
     U.clear(window_name)
-    if command == "close" then editor_closing = true end
+    if command == "close" then panel_closing = true end
     if close then return end
     if REPLACES_A_LIST[command] and now - (armed[key] or -CONFIRM_S) > CONFIRM_S then
         armed[key] = now
         return U.add(window_name, "Click again to replace the saved list.", "extra")
     end
     armed[key] = nil
-    on_command(command, window_name)
+    on_command(command, window_name, math.tointeger(tonumber(arg)))
 end
 
 local function light(button, on)
@@ -333,24 +333,6 @@ local function hook_buttons()
     if not ok then log_once("buttons don't light up: " .. tostring(problem)) end
 end
 
--- Shows the [R] buttons unless the open chest is known to be another kind.
-local function check_chest(path)
-    local object = StaticFindObject(path)
-    if not game.valid(object) then
-        chest_windows[path] = nil
-        return
-    end
-    if not object:IsVisible() then return end
-    local place = place_of(WINDOWS.chest, object)
-    local panel = place and child_of(place.root, PANEL)
-    local group = panel and child_of(column_of(panel), CHEST_GROUP)
-    local container = game.window_container(object)
-    if not (group and container) then return end
-    local ok, requester = pcall(is_requester, container)
-    if not ok then log_once("could not tell what chest is open: " .. tostring(requester)) end
-    group:SetVisibility(ok and requester == false and COLLAPSED or SELF_HIT_TEST_INVISIBLE)
-end
-
 -- Returns true when every window of this kind has its panel.
 local function attach(window_name, window)
     local found = places(window)
@@ -360,11 +342,6 @@ local function attach(window_name, window)
             assert(kind == "CanvasPanel", window_name .. " window has an unexpected layout: " .. kind)
             hook_buttons()
             build(window_name, window, place.root, place.tree)
-        end
-        if window_name == "chest" then
-            local path = path_of(place.object)
-            chest_windows[path] = true
-            check_chest(path)
         end
     end
     return #found > 0
@@ -402,12 +379,18 @@ local function add_sized(tree, line, widget, width, gap)
 end
 
 -- A title with buttons on its right.
-local function add_title(place, list, window_name, title, commands)
-    local tree = place.tree
+local function add_title(tree, list, window_name, title, buttons)
     local line = create(tree, "/Script/UMG.HorizontalBox", "Stash_title_row")
     list:AddChildToVerticalBox(line):SetPadding({ Left = 8, Top = 8, Right = 8, Bottom = 4 })
-    add_sized(tree, line, create_text(tree, "Stash_title", title, 14, COLORS.title), SIDE_WIDTH - 24 - 150 * #commands)
-    for _, command in ipairs(commands) do add_sized(tree, line, command_button(tree, window_name, command), 144, 4) end
+    add_sized(tree, line, create_text(tree, "Stash_title", title, 14, COLORS.title), SIDE_WIDTH - 24 - 150 * #buttons)
+    for _, button in ipairs(buttons) do add_sized(tree, line, command_button(tree, window_name, button), 144, 4) end
+end
+
+local function add_button_line(tree, list, window_name, buttons)
+    local line = create(tree, "/Script/UMG.HorizontalBox", "Stash_button_line")
+    list:AddChildToVerticalBox(line):SetPadding({ Left = 4, Top = 4, Right = 8, Bottom = 4 })
+    local width = (SIDE_WIDTH - 12) // #buttons - 6
+    for _, button in ipairs(buttons) do add_sized(tree, line, command_button(tree, window_name, button), width, 4) end
 end
 
 local function add_line(tree, box, entry)
@@ -432,9 +415,9 @@ local function show(window_name)
             close_side(place.root, DETAILS)
             local beside
             if wide then
-                close_side(place.root, EDITOR)
+                close_side(place.root, SIDE)
                 beside = open_side(place, DETAILS)
-                add_title(place, beside, window_name, labels[last_command[window_name]] or "Stash", { "close" })
+                add_title(place.tree, beside, window_name, labels[last_command[window_name]] or "Stash", { { command = "close" } })
             end
             for i, entry in ipairs(entries) do add_line(place.tree, i > 1 and beside or under, entry) end
             back:SetVisibility(#entries > 0 and HIT_TEST_INVISIBLE or COLLAPSED)
@@ -454,59 +437,78 @@ function U.add(window_name, text, style)
     messages[window_name], unshown[window_name] = entries, true
 end
 
--- The open keep lists, with the box that holds their rows.
-local function editors()
+-- The open panels, with the box that holds their rows. With `hidden`, also those in windows the player closed.
+local function open_panels(hidden)
     local found = {}
-    for _, place in ipairs(editor_window and open_places(editor_window) or {}) do
-        local editor = child_of(place.root, EDITOR)
-        if editor then
-            found[#found + 1] = { editor = editor, list = editor:GetChildAt(0):GetChildAt(0):GetChildAt(0), tree = place.tree }
+    for _, path in ipairs(panel_paths) do
+        local window = StaticFindObject(path)
+        local place = game.valid(window) and (hidden or window:IsVisible()) and place_of(WINDOWS[panel_window], window)
+        local side = place and child_of(place.root, SIDE)
+        if side then
+            local list = side:GetChildAt(0):GetChildAt(0):GetChildAt(0)
+            found[#found + 1] = { side = side, rows = child_of(list, ROWS), tree = place.tree, window = window }
         end
     end
     return found
 end
 
 -- Columns of a row, in order. `value` is a text that changes, `button` is an action.
-local COLUMNS = {
-    { width = 30, icon = true },
-    { width = 152, value = "name", gap = 4 },
-    { width = 64, value = "have" },
-    { width = 26, button = "mindown", label = "-", gap = 6 },
-    { width = 46, value = "min" },
-    { width = 26, button = "minup", label = "+" },
-    { width = 26, button = "maxdown", label = "-", gap = 10 },
-    { width = 50, value = "max" },
-    { width = 26, button = "maxup", label = "+" },
-    { width = 54, button = "nomax", label = "no max", gap = 2 },
-    { width = 26, button = "drop", label = "x", gap = 6 },
+local LAYOUTS = {
+    range = {
+        per_tick = 2,
+        { width = 30, icon = true },
+        { width = 152, value = "name", gap = 4, wrap = true },
+        { width = 64, value = "have" },
+        { width = 26, button = "mindown", label = "-", gap = 6 },
+        { width = 46, value = "min" },
+        { width = 26, button = "minup", label = "+" },
+        { width = 26, button = "maxdown", label = "-", gap = 10 },
+        { width = 50, value = "max" },
+        { width = 26, button = "maxup", label = "+" },
+        { width = 54, button = "nomax", label = "no max", gap = 2 },
+        { width = 26, button = "drop", label = "x", gap = 6 },
+    },
+    stock = {
+        per_tick = 4,
+        { width = 30, icon = true },
+        { width = 152, value = "name", gap = 4, wrap = true },
+        { width = 60, value = "have" },
+        { width = 170, value = "where", gap = 4, wrap = true },
+        { width = 26, button = "warndown", label = "-", gap = 6 },
+        { width = 70, value = "warn" },
+        { width = 26, button = "warnup", label = "+" },
+    },
 }
-local HEADINGS = { name = "Item", have = "You have", min = "Min", max = "Max" }
-local LINES_ABOVE_ROWS = 3
+local HEADINGS = { name = "Item", have = "You have", min = "Min", max = "Max", where = "Stored in", warn = "Warn below" }
+local WITHOUT_VALUE = { max = "no max", warn = "off" }
 
 local function text_of(row, value)
     if row.dropped and (value == "min" or value == "max") then return "-" end
-    return tostring(row[value] or value == "max" and "no max" or "")
+    return tostring(row[value] or WITHOUT_VALUE[value] or "")
 end
 
 local function color_of(row, value)
     if row.dropped then return COLORS.problem end
+    if value == "where" or value == "warn" and not row.warn then return COLORS.dim end
     if value ~= "have" then return COLORS.text end
-    return row.have < row.min and COLORS.missing or row.max and row.have > row.max and COLORS.extra or COLORS.good
+    if row.have < (row.min or row.warn or 0) then return COLORS.missing end
+    if row.max and row.have > row.max then return COLORS.extra end
+    return (row.min or row.warn) and COLORS.good or COLORS.text
 end
 
 -- Without `row`, adds the headings.
-local function add_row(tree, list, index, row)
+local function add_row(tree, list, layout, index, row, headings)
     local back = create(tree, "/Script/UMG.Border", "Stash_row_back")
     list:AddChildToVerticalBox(back):SetPadding({ Left = 6, Top = 0, Right = 6, Bottom = 1 })
     back:SetBrushColor(ROW_BACKS[index % 2 + 1])
     local line = create(tree, "/Script/UMG.HorizontalBox", "Stash_row")
     back:SetContent(line)
-    for _, column in ipairs(COLUMNS) do
+    for _, column in ipairs(LAYOUTS[layout]) do
         if column.value then
-            local text = row and text_of(row, column.value) or HEADINGS[column.value]
+            local text = row and text_of(row, column.value) or headings and headings[column.value] or HEADINGS[column.value]
             local block = create_text(tree, "Stash_value", text, 10, row and color_of(row, column.value) or COLORS.title)
             local _, slot = add_sized(tree, line, block, column.width, column.gap)
-            if column.value == "name" then block:SetAutoWrapText(true) else slot:SetHorizontalAlignment(CENTER) end
+            if column.wrap then block:SetAutoWrapText(true) else slot:SetHorizontalAlignment(CENTER) end
         elseif row and column.icon then
             local image = create(tree, "/Script/UMG.Image", "Stash_icon")
             local box = add_sized(tree, line, image, column.width, column.gap)
@@ -523,47 +525,67 @@ local function add_row(tree, list, index, row)
     end
 end
 
-function U.editor_open(window_name) return editor_window == window_name and #editors() > 0 end
+function U.panel_open(window_name) return panel_window == window_name and #open_panels() > 0 end
 
-function U.close_editor()
-    for _, place in ipairs(editors()) do place.editor:RemoveFromParent() end
-    pending, editor_window = nil, nil
+-- The container of the chest window that has the open panel, or nil.
+function U.panel_container()
+    local panel = open_panels()[1]
+    return panel and game.window_container(panel.window)
 end
 
--- rows: { { item, name, have, min, max } }, with max = nil for no maximum. `on_row(action, index)` reports the clicks.
-function U.open_editor(window_name, rows)
-    U.close_editor()
-    editor_window = window_name
+function U.close_panel()
+    for _, panel in ipairs(open_panels(true)) do panel.side:RemoveFromParent() end
+    pending, panel_window, panel_paths = nil, nil, {}
+end
+
+-- Opens a panel beside the buttons. content:
+--   title, buttons    the top line. A button is { command, text, arg, active }; only the command is required.
+--   lines             each is a text { style, text } or a line of buttons { buttons }
+--   layout, rows      a name from LAYOUTS, and rows with its values. `on_row(action, index)` reports the clicks.
+--   headings          column titles that differ from HEADINGS
+function U.open_panel(window_name, content)
+    U.close_panel()
+    panel_window = window_name
     for _, place in ipairs(open_places(window_name)) do
         close_side(place.root, DETAILS)
-        close_side(place.root, EDITOR)
-        local list = open_side(place, EDITOR)
-        add_title(place, list, window_name, labels.edit, { "keep", "close" })
-        add_line(place.tree, list, { style = "text", text = #rows > 0
-            and "Auto-refill goes up to Min. Auto-deposit stores what is above Max."
-            or "Your keep list is empty. Click " .. BUTTON_TEXT.keep .. " to fill it." })
-        add_row(place.tree, list, 1)
+        close_side(place.root, SIDE)
+        local tree, list = place.tree, open_side(place, SIDE)
+        add_title(tree, list, window_name, content.title, content.buttons)
+        for _, line in ipairs(content.lines) do
+            if line.buttons then
+                add_button_line(tree, list, window_name, line.buttons)
+            else
+                add_line(tree, list, line)
+            end
+        end
+        if content.rows then
+            add_row(tree, list, content.layout, 1, nil, content.headings)
+            list:AddChildToVerticalBox(create(tree, "/Script/UMG.VerticalBox", ROWS))
+        end
+        panel_paths[#panel_paths + 1] = path_of(place.object)
     end
-    pending = { rows = rows, next = 1 }
+    panel_layout = content.layout
+    pending = content.rows and { rows = content.rows, next = 1 }
 end
 
 local function build_rows()
-    local found, last = editors(), math.min(pending.next + ROWS_PER_TICK - 1, #pending.rows)
-    for _, place in ipairs(found) do
-        for index = pending.next, last do add_row(place.tree, place.list, index, pending.rows[index]) end
+    local found = open_panels()
+    local last = math.min(pending.next + LAYOUTS[panel_layout].per_tick - 1, #pending.rows)
+    for _, panel in ipairs(found) do
+        for index = pending.next, last do add_row(panel.tree, panel.rows, panel_layout, index, pending.rows[index]) end
     end
     pending.next = last + 1
     if #found == 0 or last == #pending.rows then pending = nil end
 end
 
--- Updates the rows in { index = row }. Returns false when the keep list is closed.
+-- Updates the rows in { index = row }. Returns false when the panel is closed.
 function U.show_rows(rows)
-    local found = editors()
-    for _, place in ipairs(found) do
-        local built = place.list:GetChildrenCount() - LINES_ABOVE_ROWS
+    local found = open_panels()
+    for _, panel in ipairs(found) do
+        local built = panel.rows and panel.rows:GetChildrenCount() or 0
         for index, row in pairs(rows) do
-            local line = index <= built and place.list:GetChildAt(index + LINES_ABOVE_ROWS - 1):GetChildAt(0)
-            for i, column in ipairs(line and COLUMNS or {}) do
+            local line = index <= built and panel.rows:GetChildAt(index - 1):GetChildAt(0)
+            for i, column in ipairs(line and LAYOUTS[panel_layout] or {}) do
                 if column.value then
                     local text = line:GetChildAt(i - 1):GetChildAt(0)
                     text:SetText(FText(text_of(row, column.value)))
@@ -575,10 +597,10 @@ function U.show_rows(rows)
     return #found > 0
 end
 
--- handlers.command(command, window_name) runs on every button click, and handlers.row(action, row) on every click in
--- the keep list. handlers.is_requester(container) tells if a container is an [R] chest, or returns nil if unknown.
+-- handlers.command(command, window_name, arg) runs on every button click, and handlers.row(action, row) on every click
+-- in a row of a panel.
 function U.start(handlers)
-    on_command, on_row, is_requester = handlers.command, handlers.row, handlers.is_requester
+    on_command, on_row = handlers.command, handlers.row
     for window_name, window in pairs(WINDOWS) do
         NotifyOnNewObject(window.path, function() tries[window_name] = ATTACH_TRIES end)
     end
@@ -587,18 +609,15 @@ end
 function U.tick()
     tick = tick + 1
     if hovered then check_hover() end
-    if editor_closing then
-        editor_closing = false
-        U.close_editor()
+    if panel_closing then
+        panel_closing = false
+        U.close_panel()
     end
     for window_name in pairs(unshown) do
         unshown[window_name] = nil
         show(window_name)
     end
     if pending then build_rows() end
-    if tick % CHEST_EVERY_TICKS == 0 then
-        for path in pairs(chest_windows) do check_chest(path) end
-    end
     if tick % ATTACH_EVERY_TICKS ~= 0 then return end
     for window_name, left in pairs(tries) do
         tries[window_name] = left > 1 and left - 1 or nil

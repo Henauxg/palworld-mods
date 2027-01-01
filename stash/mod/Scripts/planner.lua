@@ -153,8 +153,27 @@ function P.step(value, up)
     return math.max(0, (value - 1) // size * size)
 end
 
--- Applies one click in the editor to a row { min, max, dropped }.
+local AMOUNTS = { 1, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000 }
+local FIRST_AMOUNT = 10
+
+-- The next amount to warn about. nil means no warning.
+function P.next_amount(value, up)
+    if not value then return up and FIRST_AMOUNT or nil end
+    local below
+    for _, amount in ipairs(AMOUNTS) do
+        if up and amount > value then return amount end
+        if amount < value then below = amount end
+    end
+    if up then return value end
+    return below
+end
+
+-- Applies one click in a panel to a row { min, max, dropped } or { warn }.
 function P.edit(row, action)
+    if action == "warnup" or action == "warndown" then
+        row.warn = P.next_amount(row.warn, action == "warnup")
+        return
+    end
     if action == "drop" then
         row.dropped = not row.dropped
         return

@@ -4,6 +4,7 @@ local keep_lists = require("keep")
 local game = require("game")
 local ui = require("ui")
 local labels = require("labels")
+local stock = require("stock")
 
 local TICK_MS = 100
 local MOVES_PER_TICK = 8
@@ -18,9 +19,15 @@ local AUTOMATION = "automation"
 local SAY_EVERY_TICKS = 5
 local LONGEST_CHAT_LINE = 100
 local SAVE_EDITS_TICKS = 10   -- wait for more clicks in the keep list before saving
-local COUNT_TICKS = 10        -- how often the open keep list counts what you carry
+local COUNT_TICKS = 10        -- how often an open panel counts again
+local STOCK_TICKS = math.max(1, config.low_stock_seconds) * 1000 // TICK_MS
+local MOST_FOUND = 10
+local LONGEST_BUTTON = 28
+local LISTS = { "Default", table.unpack(config.keep_lists) }
+local TAGS = { config.storage_tag, config.input_tag, config.requester_tag, config.personal_tag }
+local NAMES_A_CHEST = { "storage", "input", "requester" }
 local KEYS = {                -- { name in config.keys, command }
-    { "deposit", "deposit" }, { "refill", "refill" }, { "save_keep", "keep" },
+    { "restock", "restock" }, { "deposit", "deposit" }, { "refill", "refill" }, { "save_keep", "keep" },
     { "list", "list" }, { "request", "request" }, { "check", "check" },
 }
 
@@ -32,7 +39,8 @@ local jobs = {}               -- running jobs by owner key
 local waiting = {}            -- input and requester chests left to serve in this sweep
 local paused_until = {}       -- by chest key
 local outbox, next_say = {}, 0   -- { controller, text }: chat commands this PC still has to send to the host
-local edit                    -- the keep list shown in a window: { window, rows, changed, due, path, controller, remote, live }
+local side                    -- the open side panel, see show_panel
+local warned = {}             -- what was low in each base at the last check, as { item = count }
 local last_extra = {}         -- what each requester chest had too much of in the last sweep, as text
 
 -- Answers the player. Chat gets one line, or a block between dashes when `answer.block` is set.
@@ -110,8 +118,27 @@ local function sum(slots)
     return total
 end
 
-local function keep_path(player) return DATA .. "keep_" .. player.key .. ".txt" end
 local function request_path(chest) return DATA .. "request_" .. chest.key .. ".txt" end
+local function amounts_path(base) return DATA .. "stock_" .. base .. ".txt" end
+
+-- A keep list's id is its name in lower case without spaces.
+local function list_id(name) return (name:lower():gsub("[^%w]", "")) end
+
+local function active_path(player) return DATA .. "active_" .. player.key .. ".txt" end
+
+-- The id and name of the keep list the player uses now.
+local function active_list(player)
+    local id = (keep_lists.read(active_path(player)) or ""):match("%w+")
+    for _, name in ipairs(LISTS) do
+        if list_id(name) == id then return id, name end
+    end
+    return list_id(LISTS[1]), LISTS[1]
+end
+
+local function keep_path(player, id)
+    id = id or active_list(player)
+    return DATA .. "keep_" .. player.key .. (id == list_id(LISTS[1]) and "" or "_" .. id) .. ".txt"
+end
 
 local function load_ranges(path)
     local ranges, bad = keep_lists.load(path)
@@ -119,16 +146,19 @@ local function load_ranges(path)
     return ranges
 end
 
--- A requester chest's list as { item = count }.
-local function load_requests(chest)
-    local ranges = load_ranges(request_path(chest))
-    return ranges and (planner.limits(ranges))
-end
+-- { item = count } of the amounts below which a base's stock is low.
+local function load_amounts(base) return (planner.limits(load_ranges(amounts_path(base)) or {})) end
 
 local function load_keep(player)
     local keep = load_ranges(keep_path(player))
     if keep and config.ignore_gold then keep[GOLD] = nil end
     return keep
+end
+
+local function refuse_without_list(player)
+    local id, name = active_list(player)
+    local which = id == list_id(LISTS[1]) and "No keep list yet" or "Your " .. name .. " list is empty"
+    refuse(player, which .. ". Save what you carry first, so your gear stays with you.")
 end
 
 local function read_bag(player)
@@ -156,13 +186,23 @@ local function start(owner, controller, moves, finish)
 end
 
 local commands = {}
-local sends_open_chest = { list = true, chest = true, request = true, onlyitems = true, onlytypes = true, acceptall = true }
-local takes_text = { keep = true }
+local PANELS = {}             -- side panels by command: { open, count, save, host_only }
+local sends_open_chest = { list = true, chest = true, request = true, add = true, onlyitems = true, onlytypes = true,
+    acceptall = true, storage = true, input = true, requester = true }
+local takes_text = { keep = true, use = true, find = true, warn = true }
 for command in pairs(sends_open_chest) do takes_text[command] = true end
 
-function commands.deposit(player)
-    local keep = load_keep(player)
-    if not keep then return refuse(player, "No keep list yet. Save one first, so your gear stays with you.") end
+local function showing(player, kind)
+    return side and side.live and side.kind == kind and side.key == player.key and ui.panel_open(side.window)
+end
+
+-- Draws the player's panel again after a command changed what it shows.
+local function reopen(player, kind)
+    if showing(player, kind) then PANELS[kind].open(player, side.window) end
+end
+
+-- Stores what is above the list's maximums, then calls finish(stored, left), where left had no chest.
+local function store_extra(player, keep, finish)
     local chests = base_chests(player, is_storage)
     if not chests then return refuse(player, "You are not in your base.") end
     if #chests == 0 then
@@ -174,34 +214,53 @@ function commands.deposit(player)
     local moves, left = planner.deposit(bag, chests, most, function(item)
         return game.categories_of(player.pawn, item)
     end)
-    start(player.key, player.controller, moves, function()
-        local text = (before - sum(read_bag(player))) .. " items stored"
-        local sections = {}
-        add_items(sections, "missing", "No chest for", parts_of(player, left))
-        report(player, { style = "good", summary = text, sections = sections, news = true })
-    end)
+    start(player.key, player.controller, moves, function() finish(before - sum(read_bag(player)), left) end)
 end
 
-function commands.refill(player)
-    local keep = load_keep(player)
-    if not keep then return refuse(player, "No keep list yet.") end
+-- Takes what is below the list's minimums, then calls finish(taken, missing), where missing was not in storage.
+local function take_missing(player, keep, finish)
     local chests = base_chests(player, is_storage)
     if not chests then return refuse(player, "You are not in your base.") end
     local bag = read_bag(player)
     local before = sum(bag)
     local moves, missing = planner.refill(bag, chests, (planner.limits(keep)))
-    start(player.key, player.controller, moves, function()
-        local text = (sum(read_bag(player)) - before) .. " items taken"
-        local sections = {}
-        add_items(sections, "missing", "Not in storage", parts_of(player, missing))
-        report(player, { style = "good", summary = text, sections = sections, news = true })
+    start(player.key, player.controller, moves, function() finish(sum(read_bag(player)) - before, missing) end)
+end
+
+local function report_moves(player, summary, left, missing)
+    local sections = {}
+    add_items(sections, "missing", "No chest for", parts_of(player, left))
+    add_items(sections, "missing", "Not in storage", parts_of(player, missing))
+    report(player, { style = "good", summary = summary, sections = sections, news = true })
+    reopen(player, "stock")
+end
+
+function commands.deposit(player)
+    local keep = load_keep(player)
+    if not keep then return refuse_without_list(player) end
+    store_extra(player, keep, function(stored, left) report_moves(player, stored .. " items stored", left, {}) end)
+end
+
+function commands.refill(player)
+    local keep = load_keep(player)
+    if not keep then return refuse_without_list(player) end
+    take_missing(player, keep, function(taken, missing) report_moves(player, taken .. " items taken", {}, missing) end)
+end
+
+function commands.restock(player)
+    local keep = load_keep(player)
+    if not keep then return refuse_without_list(player) end
+    store_extra(player, keep, function(stored, left)
+        take_missing(player, keep, function(taken, missing)
+            report_moves(player, stored .. " items stored, " .. taken .. " taken", left, missing)
+        end)
     end)
 end
 
--- Adds carried items that are not in the list yet, and returns them as { item = count }.
-local function add_carried(player, ranges)
+-- Adds items that are not in the list yet, and returns them as { item = count }.
+local function add_new(ranges, counts)
     local added = {}
-    for item, count in pairs(planner.totals(read_bag(player))) do
+    for item, count in pairs(counts) do
         if not ranges[item] then
             ranges[item], added[item] = { min = count, max = count }, count
         end
@@ -209,21 +268,23 @@ local function add_carried(player, ranges)
     return added
 end
 
-local function report_added(player, added)
+local function report_added(player, added, shown, nothing)
     local sections = {}
-    if not (player.panel and ui.editor_open(player.panel)) then    -- the open keep list already shows them
-        add_items(sections, "ok", "Added", parts_of(player, added), true)
-    end
-    local summary = next(added) and "added " .. kinds(added) or "you carry nothing new"
-    report(player, { style = "good", summary = summary, sections = sections, news = true })
+    if not shown then add_items(sections, "ok", "Added", parts_of(player, added), true) end
+    report(player, { style = "good", summary = next(added) and "added " .. kinds(added) or nothing, sections = sections,
+        news = true })
 end
 
--- Finds the item a player means among those they carry or keep. The mod itself sends "#" and the item's id.
-local function find_item(player, text, ranges)
+local function report_carried(player, added)
+    report_added(player, added, showing(player, "edit"), "you carry nothing new")
+end
+
+-- Finds the item a player means among the ids in `known`. The mod itself sends "#" and the item's id.
+-- Returns nil and the reason when there isn't exactly one.
+local function find_item(player, text, known, missing)
     local id = text:match("^#([%w_]+)$")
     if id and game.item_name(player.pawn, id) ~= id then return id end
-    local known, exact, partial = planner.totals(read_bag(player)), {}, {}
-    for item in pairs(ranges) do known[item] = true end
+    local exact, partial = {}, {}
     for item in pairs(known) do
         local name = game.item_name(player.pawn, item)
         if item == id or name:lower() == text:lower() or item:lower() == text:lower() then exact[#exact + 1] = item end
@@ -231,7 +292,7 @@ local function find_item(player, text, ranges)
     end
     local found = #exact > 0 and exact or partial
     if #found == 1 then return found[1] end
-    if #found == 0 then return nil, "You don't carry or keep '" .. text .. "'." end
+    if #found == 0 then return nil, missing .. " '" .. text .. "'." end
     local names = {}
     for i, item in ipairs(found) do names[i] = game.item_name(player.pawn, item) end
     table.sort(names)
@@ -239,9 +300,15 @@ local function find_item(player, text, ranges)
 end
 
 -- Without text, adds what the player carries. Otherwise `text` is "arrow 100 300, wood 50, stone 20+, berry off".
+-- The mod itself can start the text with "@" and a list's id. Otherwise the change goes to the list in use.
 function commands.keep(player, text)
-    local ranges, done = load_ranges(keep_path(player)) or {}, {}
-    local added = text == "" and add_carried(player, ranges)
+    local id, rest = text:match("^@(%w+)%s*(.*)$")
+    local path = keep_path(player, id)
+    text = rest or text
+    local ranges, done = load_ranges(path) or {}, {}
+    local added = text == "" and add_new(ranges, planner.totals(read_bag(player)))
+    local known = planner.totals(read_bag(player))
+    for item in pairs(ranges) do known[item] = true end
     for part in text:gmatch("[^,]+") do
         part = part:match("^%s*(.-)%s*$")
         local name, amount = part:match("^(.-)%s+(%d[%d%s%-+]*)$")
@@ -251,15 +318,38 @@ function commands.keep(player, text)
             local example = config.chat_prefix .. "keep arrow "
             return refuse(player, "Type " .. example .. "100 300, " .. example .. "100+ or " .. example .. "off.")
         end
-        local item, problem = find_item(player, name, ranges)
+        local item, problem = find_item(player, name, known, "You don't carry or keep")
         if not item then return refuse(player, problem) end
         ranges[item] = range
         done[#done + 1] = game.item_name(player.pawn, item) .. " " .. (range and keep_lists.format_range(range) or "off")
     end
-    local ok, problem = keep_lists.save(keep_path(player), ranges)
+    local ok, problem = keep_lists.save(path, ranges)
     if not ok then return refuse(player, "Could not save the keep list: " .. tostring(problem)) end
-    if added then return report_added(player, added) end
-    report(player, { style = "good", summary = table.concat(done, ", "), news = true })
+    if added then
+        report_carried(player, added)
+    else
+        report(player, { style = "good", summary = table.concat(done, ", "), news = true })
+    end
+    reopen(player, "edit")
+end
+
+-- `text` is a list's number, or the start of its name.
+function commands.use(player, text)
+    local found
+    for i, name in ipairs(LISTS) do
+        local wanted = list_id(text)
+        if text == tostring(i) or wanted ~= "" and list_id(name):sub(1, #wanted) == wanted then found = found or name end
+    end
+    if not found then
+        local _, current = active_list(player)
+        return refuse(player, "You use " .. current .. ". Type " .. config.chat_prefix .. "use and one of: "
+            .. table.concat(LISTS, ", ") .. ".")
+    end
+    local ok, problem = keep_lists.write(active_path(player), list_id(found) .. "\n")
+    if not ok then return refuse(player, "Could not switch the keep list: " .. tostring(problem)) end
+    local keep = load_keep(player) or {}
+    report(player, { style = "good", summary = found .. (next(keep) and ", " .. kinds(keep) or ", which is still empty") })
+    reopen(player, "edit")
 end
 
 function commands.help(player)
@@ -386,9 +476,9 @@ function commands.mine(player)
 end
 
 local function show_requests(player, chest)
-    local wanted = load_requests(chest)
+    local wanted = load_ranges(request_path(chest))
     if not wanted then return refuse(player, "'" .. chest.name .. "' has no request list yet.") end
-    show(player, chest.name, planner.exactly(wanted), chest.slots)
+    show(player, chest.name, wanted, chest.slots)
 end
 
 function commands.chest(player, name)
@@ -418,12 +508,27 @@ function commands.request(player, name)
     add_items(sections, "ok", "Requesting", parts_of(player, wanted), true)
     report(player, { style = "good", summary = chest.name .. " saved with " .. kinds(wanted), sections = sections,
         news = true })
+    reopen(player, "setup")
 end
+
+-- Adds the items the chest holds and its list doesn't have.
+function commands.add(player, name)
+    local chest, missing = find_requester(player, name, open_container(player, name))
+    if not chest then return refuse(player, missing) end
+    local ranges = load_ranges(request_path(chest)) or {}
+    local added = add_new(ranges, planner.totals(chest.slots))
+    local ok, problem = keep_lists.save(request_path(chest), ranges)
+    if not ok then return refuse(player, "Could not save the request list: " .. tostring(problem)) end
+    report_added(player, added, showing(player, "setup"), "the chest holds nothing new")
+    reopen(player, "setup")
+end
+
+local function any() return true end
 
 -- Changes the open chest's filter with `change(chest, items)`, where items is what it holds as { item = count }.
 -- Reads the filter again later, because the game can refuse. `worked(chest, items)` tells if the change is there.
 local function set_filter(player, name, change, worked, summary)
-    local chest, problem = find_chest(player, name, open_container(player, name), function() return true end)
+    local chest, problem = find_chest(player, name, open_container(player, name), any)
     if not chest then return refuse(player, problem) end
     local items = planner.totals(chest.slots)
     local sections = change(chest, items)
@@ -432,7 +537,9 @@ local function set_filter(player, name, change, worked, summary)
         if not game.open(chest) or not worked(chest, items) then
             return refuse(player, "The game did not change the filter.")
         end
-        report(player, { style = "good", summary = summary(items), sections = sections })
+        report(player, { style = "good", summary = summary(items),
+            sections = not showing(player, "setup") and sections or nil })
+        reopen(player, "setup")
     end)
 end
 
@@ -485,6 +592,109 @@ function commands.acceptall(player, name)
         function() return "the chest accepts everything" end)
 end
 
+-- The chest's new name: the tag and what it holds. An empty chest keeps its own text.
+local function suggest_name(player, chest, tag)
+    local longest = game.longest_name(player.pawn) - #tag - 1
+    local text = stock.describe(planner.totals(chest.slots), function(item) return game.item_name(player.pawn, item) end,
+        function(item)
+            local category = game.categories_of(player.pawn, item)[1]
+            return category and category:gsub("(%l)(%u)", "%1 %2")
+        end, longest) or stock.cut(stock.without_tags(chest.name, TAGS), longest)
+    return text == "" and tag or tag .. " " .. text
+end
+
+local function name_chest(player, name, tag)
+    local chest, problem = find_chest(player, name, open_container(player, name), any)
+    if not chest then return refuse(player, problem) end
+    local wanted = suggest_name(player, chest, tag)
+    game.rename(player.controller, chest, wanted)
+    start(player.key, player.controller, {}, function()
+        if game.name_of(player.pawn, chest) ~= wanted then return refuse(player, "The game did not change the name.") end
+        report(player, { style = "good", summary = "the chest is now '" .. wanted .. "'" })
+        reopen(player, "setup")
+    end)
+end
+
+function commands.storage(player, name) name_chest(player, name, config.storage_tag) end
+function commands.input(player, name) name_chest(player, name, config.input_tag) end
+function commands.requester(player, name) name_chest(player, name, config.requester_tag) end
+
+-- What the chests that `wanted` accepts hold, as in stock.where, and how many chests there are. nil outside the base.
+local function stock_in(player, wanted)
+    local chests = base_chests(player, wanted)
+    if not chests then return nil end
+    return stock.where(chests, function(chest)
+        local name = stock.without_tags(chest.name, TAGS)
+        return name ~= "" and name or chest.name ~= "" and chest.name or "unnamed chest"
+    end), #chests
+end
+
+local function stock_totals(found)
+    local totals = {}
+    for item, entry in pairs(found) do totals[item] = entry.total end
+    return totals
+end
+
+local function below(totals, amounts)
+    return function(name, _, item) return name .. " " .. (totals[item] or 0) .. "/" .. amounts[item] end
+end
+
+function commands.stock(player)
+    local found, chests = stock_in(player, is_storage)
+    if not found then return refuse(player, "You are not in your base.") end
+    local totals, amounts = stock_totals(found), load_amounts(game.base_of(player))
+    local sections = {}
+    add_items(sections, "missing", "Low", parts_of(player, (planner.compare(totals, amounts)), below(totals, amounts)))
+    add_items(sections, "ok", "In storage", parts_of(player, totals))
+    report(player, { style = "title", summary = kinds(totals) .. " in " .. chests .. " " .. config.storage_tag .. " chests",
+        sections = sections, block = true })
+end
+
+function commands.find(player, text)
+    if text == "" then return refuse(player, "Type " .. config.chat_prefix .. "find and part of an item's name.") end
+    local found = stock_in(player, any)
+    if not found then return refuse(player, "You are not in your base.") end
+    local sections = {}
+    for item, entry in pairs(found) do
+        local name = game.item_name(player.pawn, item)
+        if name:lower():find(text:lower(), 1, true) then
+            local places = {}
+            for i, place in ipairs(entry.places) do places[i] = place.count .. " in " .. place.name end
+            sections[#sections + 1] = { style = "ok", text = name .. " x" .. entry.total, items = places }
+        end
+    end
+    if #sections == 0 then return refuse(player, "No chest here holds '" .. text .. "'.") end
+    table.sort(sections, function(a, b) return a.text < b.text end)
+    local more = #sections - MOST_FOUND
+    for _ = 1, more do table.remove(sections) end
+    report(player, { style = "title", summary = #sections .. " found", sections = sections, block = true,
+        subject = text .. (more > 0 and " (" .. more .. " more)" or "") })
+end
+
+-- `text` is "wood 200" or "wood off".
+function commands.warn(player, text)
+    local name, amount = text:match("^(.-)%s+(%d+)$")
+    if not name then name = text:match("^(.-)%s+[oO][fF][fF]$") end
+    if not name or amount and #amount > 9 then
+        local example = config.chat_prefix .. "warn wood "
+        return refuse(player, "Type " .. example .. "200 or " .. example .. "off.")
+    end
+    local found = stock_in(player, is_storage)
+    if not found then return refuse(player, "You are not in your base.") end
+    local base = game.base_of(player)
+    local amounts = load_amounts(base)
+    for item in pairs(amounts) do found[item] = found[item] or true end
+    local item, problem = find_item(player, name, found, "No " .. config.storage_tag .. " chest here holds")
+    if not item then return refuse(player, problem) end
+    amount = math.tointeger(tonumber(amount or 0))
+    amounts[item] = amount > 0 and amount or nil
+    local ok, trouble = keep_lists.save(amounts_path(base), planner.exactly(amounts))
+    if not ok then return refuse(player, "Could not save the amount: " .. tostring(trouble)) end
+    report(player, { style = "good", summary = game.item_name(player.pawn, item)
+        .. (amount > 0 and " warns below " .. amount or " doesn't warn any more") })
+    reopen(player, "stock")
+end
+
 -- Reports what the mod sees. Moves nothing.
 function commands.check(player)
     local chests = base_chests(player, function() return true end)
@@ -495,7 +705,8 @@ function commands.check(player)
         if role then seen[role] = seen[role] + 1 end
         if role == "storage" then targets[#targets + 1] = chest end
         if role == "requester" then
-            local wanted = load_requests(chest)
+            local wanted = load_ranges(request_path(chest))
+            wanted = wanted and planner.limits(wanted)
             game.log("'" .. chest.name .. "' requests: " .. (wanted and table.concat(parts_of(player, wanted), ", ") or "no list yet"))
         end
         local filter = {}
@@ -543,8 +754,8 @@ end
 
 -- True when the chest has too much of something and that did not change since the last sweep.
 -- The wait gives a player time to add items and then save the new list.
-local function has_settled_extra(chest, wanted)
-    local _, extra = planner.compare(planner.totals(chest.slots), wanted)
+local function has_settled_extra(chest, least, most)
+    local _, extra = planner.compare(planner.totals(chest.slots), least, most)
     local parts = {}
     for item, count in pairs(extra) do parts[#parts + 1] = item .. "=" .. count end
     table.sort(parts)
@@ -559,20 +770,21 @@ local function serve(player, chest)
     if game.locked_for(chest, player) or not game.open(chest) then return end
     local requester = kind(chest) == "requester"
     local wanted = {}
-    if requester then wanted = load_requests(chest) end
+    if requester then wanted = load_ranges(request_path(chest)) end
     if not wanted then return end
+    local least, most = planner.limits(wanted)
     local before, moves = sum(chest.slots), {}
     if not requester and before == 0 then return end
     local storage = storage_near(player, chest)
-    local emptying = not requester or has_settled_extra(chest, wanted)
+    local emptying = not requester or has_settled_extra(chest, least, most)
     if emptying then
-        moves = planner.deposit(chest.slots, storage, wanted, function(item)
+        moves = planner.deposit(chest.slots, storage, most, function(item)
             return game.categories_of(player.pawn, item)
         end)
     end
     if requester and #moves == 0 then
         emptying = false
-        moves = planner.refill(chest.slots, storage, wanted)
+        moves = planner.refill(chest.slots, storage, least)
     end
     if #moves == 0 then return end
     if requester and game.open_container(player) == chest.container then return end
@@ -588,9 +800,10 @@ end
 
 local function send(controller, text) outbox[#outbox + 1] = { controller = controller, text = text } end
 
--- Sends { item = range, or false to remove it } to the host, in as few chat lines as fit.
-local function send_ranges(controller, changes)
+-- Tells the host about changes to a keep list, { item = range, or false to remove it }, in as few chat lines as fit.
+local function send_ranges(controller, changes, id)
     local items, line = {}, nil
+    local start_of_line = config.chat_prefix .. "keep " .. (id ~= list_id(LISTS[1]) and "@" .. id .. " " or "")
     for item in pairs(changes) do items[#items + 1] = item end
     table.sort(items)
     for _, item in ipairs(items) do
@@ -599,95 +812,252 @@ local function send_ranges(controller, changes)
             send(controller, line)
             line = nil
         end
-        line = line and line .. ", " .. part or config.chat_prefix .. "keep " .. part
+        line = line and line .. ", " .. part or start_of_line .. part
     end
     if line then send(controller, line) end
 end
 
-local function save_edits()
-    if not edit or not next(edit.changed) then return end
-    local changed = edit.changed
-    edit.changed = {}
-    local ranges, changes = load_ranges(edit.path) or {}, {}
+-- Saves the rows that changed in a keep list or a request list.
+local function save_ranges(changed)
+    local ranges, changes = load_ranges(side.path) or {}, {}
     for index in pairs(changed) do
-        local row = edit.rows[index]
+        local row = side.rows[index]
         local range = not row.dropped and { min = row.min, max = row.max } or nil
         ranges[row.item], changes[row.item] = range, range or false
     end
-    ui.clear(edit.window)
-    local ok, problem = keep_lists.save(edit.path, ranges)
-    if not ok then return ui.add(edit.window, "Could not save the keep list: " .. tostring(problem), "problem") end
-    if edit.remote then send_ranges(edit.controller, changes) end
-    ui.add(edit.window, "Keep list saved", "good")
+    local ok, problem = keep_lists.save(side.path, ranges)
+    if ok and side.remote then send_ranges(side.controller, changes, side.list) end
+    return ok, problem
+end
+
+local function save_amounts(changed)
+    local amounts = planner.limits(load_ranges(side.path) or {})
+    for index in pairs(changed) do amounts[side.rows[index].item] = side.rows[index].warn end
+    return keep_lists.save(side.path, planner.exactly(amounts))
+end
+
+local function save_edits()
+    if not side or not next(side.changed) then return end
+    local changed = side.changed
+    side.changed = {}
+    local ok, problem = PANELS[side.kind].save(changed)
+    ui.clear(side.window)
+    if not ok then return ui.add(side.window, "Could not save: " .. tostring(problem), "problem") end
+    ui.add(side.window, "Saved", "good")
 end
 
 -- 1 when there is too little, 2 when there is too much, 3 when the amount is fine.
 local function rank(row)
-    return row.have < row.min and 1 or row.max and row.have > row.max and 2 or 3
+    return row.have < (row.min or row.warn or 0) and 1 or row.max and row.have > row.max and 2 or 3
 end
 
-local function open_editor(player, window)
-    local rows, have = {}, planner.totals(read_bag(player))
-    for item, range in pairs(load_keep(player) or {}) do
-        rows[#rows + 1] = { item = item, name = game.item_name(player.pawn, item), have = have[item] or 0,
-            min = range.min, max = range.max }
-    end
+local function sorted_rows(rows)
     table.sort(rows, function(a, b)
         if rank(a) ~= rank(b) then return rank(a) < rank(b) end
         return a.name < b.name
     end)
-    edit = { window = window, rows = rows, changed = {}, path = keep_path(player), controller = player.controller,
-        remote = player.remote, live = true }
-    ui.open_editor(window, rows)
+    return rows
 end
 
--- Rows keep their place, so a button never moves away from the mouse.
-local function update_counts()
-    local player = game.valid(edit.controller) and game.player(edit.controller)
+local function range_rows(player, ranges, have)
+    local rows = {}
+    for item, range in pairs(ranges) do
+        rows[#rows + 1] = { item = item, name = game.item_name(player.pawn, item), have = have[item] or 0,
+            min = range.min, max = range.max }
+    end
+    return sorted_rows(rows)
+end
+
+-- details: { path, list, container }, for the panels that need them.
+local function show_panel(player, kind, window, content, details)
+    side = { kind = kind, window = window, key = player.key, controller = player.controller, remote = player.remote,
+        rows = content.rows or {}, changed = {}, live = true, path = details.path, list = details.list,
+        container = details.container }
+    ui.open_panel(window, content)
+end
+
+local function open_keep_list(player, window)
+    local id, name = active_list(player)
+    local rows = range_rows(player, load_keep(player) or {}, planner.totals(read_bag(player)))
+    local lines = {}
+    if #LISTS > 1 then
+        lines[1] = { buttons = {} }
+        for i, other in ipairs(LISTS) do
+            lines[1].buttons[i] = { command = "use", arg = i, text = other, active = other == name }
+        end
+    end
+    lines[#lines + 1] = { style = "text", text = #rows > 0
+        and "Auto-refill goes up to Min. Auto-deposit stores what is above Max."
+        or "This list is empty. Click Add what I carry to fill it." }
+    show_panel(player, "edit", window, {
+        title = labels.edit .. ": " .. name,
+        buttons = { { command = "keep", text = "Add what I carry" }, { command = "close" } },
+        lines = lines, layout = "range", rows = rows,
+    }, { path = keep_path(player), list = id })
+end
+
+-- The [R] chest's own list. Returns the lines above its rows.
+local function request_lines(rows)
+    local r, s = config.requester_tag, config.storage_tag
+    return { style = "title", text = "What this " .. r .. " chest keeps in stock" },
+        { buttons = { { command = "add", text = "Add what it holds" }, { command = "request", text = "Replace with what it holds" } } },
+        { style = "text", text = rows and #rows == 0 and "Its list is empty. Put items in it and click Add what it holds."
+            or "It is filled from " .. s .. " up to Min. What is above Max goes back to " .. s .. "." }
+end
+
+local function filter_text(chest)
+    if chest.individual then return "only " .. kinds(chest.allowed) end
+    local off = sorted_keys(chest.off)
+    if #off == 0 then return "everything" end
+    return #off > 4 and "everything except " .. #off .. " types" or "everything except " .. table.concat(off, ", ")
+end
+
+-- Tells if the open chest is an [R] chest. Another PC may not know a chest's name, which gives nil.
+local function is_open_requester(player, container)
+    for _, chest in ipairs(game.chests(player.pawn)) do
+        if game.container_of(chest) == container and chest.name ~= "" then return is_requester(chest) end
+    end
+end
+
+-- Another PC can't read the host's lists or suggest names, so there the panel only has the buttons.
+local function open_setup(player, window)
+    local container = game.open_container(player)
+    local chest, problem
+    if not player.remote then
+        chest, problem = find_chest(player, "", container, any)
+        if not chest then return ui.add(window, container and problem or "Could not tell which chest is open.", "problem") end
+    end
+    local names, rows = {}, nil
+    for i, tag in ipairs({ config.storage_tag, config.input_tag, config.requester_tag }) do
+        names[i] = { command = NAMES_A_CHEST[i], text = chest and stock.cut(suggest_name(player, chest, tag), LONGEST_BUTTON) }
+    end
+    local lines = {
+        { style = "title", text = "Name" .. (chest and ": " .. (chest.name ~= "" and chest.name or "none") or "") },
+        { buttons = names },
+        { style = "text", text = config.storage_tag .. " stores items. " .. config.input_tag .. " is emptied into "
+            .. config.storage_tag .. ". " .. config.requester_tag .. " is kept in stock from " .. config.storage_tag .. "." },
+        { style = "title", text = "Filter" .. (chest and ": accepts " .. filter_text(chest) or "") },
+        { buttons = { { command = "onlyitems" }, { command = "onlytypes" }, { command = "acceptall" } } },
+    }
+    local requester
+    if chest then requester = is_requester(chest) else requester = is_open_requester(player, container) ~= false end
+    if requester then
+        rows = chest and range_rows(player, load_ranges(request_path(chest)) or {}, planner.totals(chest.slots))
+        for _, line in ipairs({ request_lines(rows) }) do lines[#lines + 1] = line end
+        if player.remote then table.insert(lines[#lines - 1].buttons, { command = "chest" }) end
+    end
+    show_panel(player, "setup", window, { title = labels.setup, buttons = { { command = "close" } }, lines = lines,
+        layout = "range", rows = rows, headings = { have = "It holds" } },
+        { path = chest and request_path(chest), container = container })
+end
+
+local function open_stock(player, window)
+    local found, chests = stock_in(player, is_storage)
+    if not found then return ui.add(window, "You are not in your base.", "problem") end
+    local base = game.base_of(player)
+    local rows, amounts = {}, load_amounts(base)
+    for item in pairs(amounts) do found[item] = found[item] or { total = 0, places = {} } end
+    for item, entry in pairs(found) do
+        local places = {}
+        for i, place in ipairs(entry.places) do places[i] = place.name end
+        rows[#rows + 1] = { item = item, name = game.item_name(player.pawn, item), have = entry.total,
+            where = table.concat(places, ", "), warn = amounts[item] }
+    end
+    show_panel(player, "stock", window, { title = labels.stock, buttons = { { command = "close" } }, lines = {
+        { style = "text", text = #rows .. " kinds of items in " .. chests .. " " .. config.storage_tag
+            .. " chests. A message tells you when one drops below its Warn below amount." },
+    }, layout = "stock", rows = sorted_rows(rows), headings = { have = "Total" } }, { path = amounts_path(base) })
+end
+
+local function count_chest(player)
+    for _, chest in ipairs(game.chests(player.pawn)) do
+        if game.container_of(chest) == side.container then
+            return game.open(chest) and planner.totals(chest.slots) or nil
+        end
+    end
+end
+
+PANELS.edit = { open = open_keep_list, save = save_ranges, count = function(player) return planner.totals(read_bag(player)) end }
+PANELS.setup = { open = open_setup, save = save_ranges, count = count_chest }
+PANELS.stock = { open = open_stock, save = save_amounts, host_only = true }
+
+-- Updates the counts. Rows keep their place, so a button never moves away from the mouse.
+local function update_panel()
+    if side.kind == "setup" and ui.panel_container() ~= side.container then    -- closed, or another chest is open now
+        side.live = false
+        return ui.close_panel()
+    end
+    local count = PANELS[side.kind].count
+    if not count or #side.rows == 0 then return end
+    local player = game.valid(side.controller) and game.player(side.controller)
     if not player then
-        edit.live = false
+        side.live = false
         return
     end
-    local have, changed = planner.totals(read_bag(player)), {}
-    for index, row in ipairs(edit.rows) do
-        local count = have[row.item] or 0
-        if count ~= row.have then row.have, changed[index] = count, row end
+    local have, changed = count(player), {}
+    for index, row in ipairs(have and side.rows or {}) do
+        local now = have[row.item] or 0
+        if now ~= row.have then row.have, changed[index] = now, row end
     end
-    if next(changed) then edit.live = ui.show_rows(changed) end
+    if next(changed) then side.live = ui.show_rows(changed) end
 end
 
 local function on_row(action, index)
-    local row = edit and edit.rows[index]
+    local row = side and side.rows[index]
     if not row then return end
     planner.edit(row, action)
-    edit.changed[index], edit.due = true, tick + SAVE_EDITS_TICKS
+    side.changed[index], side.due = true, tick + SAVE_EDITS_TICKS
     ui.show_rows({ [index] = row })
 end
 
--- Tells the chest window if it shows an [R] chest. Another PC may not know a chest's name, which gives nil.
-local function is_open_requester(container)
-    local controller = game.local_controller()
-    if not controller then return nil end
-    local host = game.is_host(controller)
-    for _, chest in ipairs(game.chests(controller)) do
-        if game.container_of(chest) == container then
-            if chest.name == "" and not host then return nil end
-            return is_requester(chest)
+-- Tells the host when the stock of a base drops below an amount, once until it recovers.
+local function check_stock(player)
+    local by_base = {}
+    for _, chest in ipairs(game.chests(player.pawn)) do
+        if is_storage(chest) and not game.locked_for(chest, player) then
+            by_base[chest.base] = by_base[chest.base] or {}
+            table.insert(by_base[chest.base], chest)
         end
     end
-    if host then return false end
+    for base, chests in pairs(by_base) do
+        local amounts, readable = load_amounts(base), true
+        for _, chest in ipairs(next(amounts) and chests or {}) do readable = readable and game.open(chest) end
+        if next(amounts) and readable then
+            local totals = stock_totals(stock.where(chests, function() return "" end))
+            local missing, news = planner.compare(totals, amounts), {}
+            for item, count in pairs(missing) do
+                if not (warned[base] and warned[base][item]) then news[item] = count end
+            end
+            warned[base] = missing
+            if next(news) then
+                player.command = "warn"
+                report(player, { style = "missing", summary = table.concat(parts_of(player, news, below(totals, amounts)), ", ")
+                    .. (base ~= game.base_of(player) and " in another base" or "") })
+            end
+        end
+    end
 end
 
--- A player on another PC keeps a copy of their list there, because the editor can't read the host's file.
+-- A player on another PC keeps a copy of their lists there, because the panel can't read the host's files.
 -- The whole list is sent each time, so the two copies match again if they differed.
 local function update_remote_keep(player)
+    local id = active_list(player)
     local ranges = load_ranges(keep_path(player)) or {}
-    local added = add_carried(player, ranges)
+    local added = add_new(ranges, planner.totals(read_bag(player)))
     local ok, problem = keep_lists.save(keep_path(player), ranges)
     if not ok then return refuse(player, "Could not save the keep list: " .. tostring(problem)) end
-    send_ranges(player.controller, ranges)
-    report_added(player, added)
+    send_ranges(player.controller, ranges, id)
+    report_carried(player, added)
+    reopen(player, "edit")
 end
+
+local function use_remote_list(player, text)
+    commands.use(player, text)
+    send(player.controller, config.chat_prefix .. "use " .. active_list(player))
+end
+
+-- What another PC does itself. It sends every other command to the host.
+local ON_OTHER_PC = { keep = update_remote_keep, use = use_remote_list, help = commands.help }
 
 local function handle(request)
     local controller, command = request.controller or game.local_controller(), request.command
@@ -696,24 +1066,22 @@ local function handle(request)
     if not player then return end
     player.panel, player.command, player.remote = request.panel, command, not game.is_host(controller)
     save_edits()
-    if command == "edit" then
-        if ui.editor_open(request.panel) then return ui.close_editor() end
-        local ok, problem = pcall(open_editor, player, request.panel)
+    local view = request.panel and PANELS[command]
+    if view and not (player.remote and view.host_only) then
+        if showing(player, command) and side.window == request.panel then return ui.close_panel() end
+        local ok, problem = pcall(view.open, player, request.panel)
         if not ok then ui.add(request.panel, tostring(problem), "problem") end
         return
     end
-    if player.remote and not (command == "keep" or command == "help") then
+    if player.remote and not ON_OTHER_PC[command] then
         local open = sends_open_chest[command] and game.open_container(player)
         if request.panel then ui.add(request.panel, "Sent to the host. The answer is in the chat.", "text") end
         return send(controller, config.chat_prefix .. command .. (open and " #" .. open or ""))
     end
     if jobs[player.key] then return refuse(player, "Still working on the last request.") end
-    local run = player.remote and command == "keep" and update_remote_keep or commands[command]
+    local run = player.remote and ON_OTHER_PC[command] or commands[command]
     local ok, problem = pcall(run, player, request.name or "")
     if not ok then refuse(player, "Error: " .. tostring(problem)) end
-    if command == "keep" and edit and edit.live and controller == game.local_controller() and ui.editor_open(edit.window) then
-        open_editor(player, edit.window)
-    end
 end
 
 local function advance(owner, job)
@@ -745,12 +1113,12 @@ end
 local function on_tick()
     tick = tick + 1
     while requests[1] and tick >= (requests[1].due or 0) do handle(table.remove(requests, 1)) end
-    if edit and next(edit.changed) and tick >= edit.due then save_edits() end
-    if edit and edit.live and tick % COUNT_TICKS == 0 then
-        local ok, problem = pcall(update_counts)
+    if side and next(side.changed) and tick >= side.due then save_edits() end
+    if side and side.live and tick % COUNT_TICKS == 0 then
+        local ok, problem = pcall(update_panel)
         if not ok then
-            edit.live = false
-            game.log("could not count the inventory: " .. tostring(problem))
+            side.live = false
+            game.log("could not update the panel: " .. tostring(problem))
         end
     end
     if outbox[1] and tick >= next_say then
@@ -758,7 +1126,9 @@ local function on_tick()
         next_say = tick + SAY_EVERY_TICKS
         if game.valid(line.controller) then game.say(line.controller, line.text) end
     end
-    for owner, job in pairs(jobs) do
+    local running = {}    -- a copy, because a finished job can start the next one
+    for owner, job in pairs(jobs) do running[owner] = job end
+    for owner, job in pairs(running) do
         local ok, problem = pcall(advance, owner, job)
         if not ok then
             jobs[owner] = nil
@@ -768,11 +1138,13 @@ local function on_tick()
     local sweep_due = config.automation and tick % SWEEP_TICKS == 0
     local serve_due = #waiting > 0 and not jobs[AUTOMATION]
     if config.bigger_chests and tick % RESIZE_TICKS == 0 then game.resize_chests(config.chest_slots) end
-    if not (sweep_due or serve_due) then return end
+    local stock_due = tick % STOCK_TICKS == STOCK_TICKS // 2
+    if not (sweep_due or serve_due or stock_due) then return end
     local player = host_player()
     if not player then return end
     if sweep_due and #waiting == 0 then queue_sweep(player) end
     if serve_due then serve(player, table.remove(waiting, 1)) end
+    if stock_due then check_stock(player) end
 end
 
 local function bind(key, command)
@@ -802,9 +1174,10 @@ game.watch_chests()
 
 if config.buttons.enabled then
     ui.start({
-        command = function(command, panel) requests[#requests + 1] = { command = command, panel = panel } end,
+        command = function(command, panel, arg)
+            requests[#requests + 1] = { command = command, panel = panel, name = arg > 0 and tostring(arg) or nil }
+        end,
         row = on_row,
-        is_requester = is_open_requester,
     })
 end
 

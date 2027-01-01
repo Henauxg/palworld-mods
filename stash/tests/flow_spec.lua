@@ -20,7 +20,7 @@ local function boot(opts)
         bag = function() return copy(w.bag) end, watch_chests = function() end, resize_chests = function() return {} end,
         chests = function()
             local out = {}
-            for i, c in ipairs(w.chests) do out[i] = { key = c.key, name = c.name, base = "base", real = c } end
+            for i, c in ipairs(w.chests) do out[i] = { key = c.key, name = c.name, base = c.base or "base", real = c } end
             return out
         end,
         open = function(c) c.container = c.key c.slots, c.off, c.allowed, c.individual = copy(c.real.slots), c.real.off or {}, c.real.allowed or {}, c.real.individual == true return true end,
@@ -31,10 +31,12 @@ local function boot(opts)
         accept_categories = function(_, c, names) w.asked = "types " .. table.concat(names, ",")
             c.real.individual, c.real.off = false, { Any = true, Other = true } for _, n in ipairs(names) do c.real.off[n] = nil end end,
         accept_everything = function(_, c) w.asked = "all" c.real.individual, c.real.off = false, {} end,
+        rename = function(_, c, name) if not w.broken then c.real.name = name end end, name_of = function(_, c) return c.real.name end,
+        longest_name = function() return 24 end,
         locked_for = function(c) return c.real.locked == true end,
         item_name = function(_, item) return item end,
         open_container = function(p) return p.controller == host and w.window or nil end,
-        base_of = function() return w.in_base and "base" or nil end, categories_of = function() return { "Any" } end,
+        base_of = function() return w.in_base and (w.base or "base") or nil end, categories_of = function() return { "Any" } end,
         move = function(_, m)
             if w.broken then return true end
             local from, to = m.from.object, m.to.object
@@ -48,20 +50,22 @@ local function boot(opts)
     package.loaded.game = game
     local real = dofile(SCRIPTS .. "/keep.lua")
     package.loaded.keep = { parse_range = real.parse_range, format_range = real.format_range,
+        read = function(p) return lists[p] end, write = function(p, t) lists[p] = t return true end,
         load = function(p) if lists[p] then return real.parse(lists[p]) end return nil, {} end,
         save = function(p, k) lists[p] = real.format(k) return true end }
     function w.list(key)
-        for path, text in pairs(lists) do if path:find("keep_" .. key, 1, true) then return (text:gsub("^#.-\n", ""):gsub("\n", ";")) end end
+        for path, text in pairs(lists) do if path:find("keep_" .. key .. ".txt", 1, true) then return (text:gsub("^#.-\n", ""):gsub("\n", ";")) end end
     end
     w.panel = {}
     package.loaded.ui = { start = function(h)
-            w.click = function(c, window) h.command(c, window or "chest") w.run() end
-            w.row, w.is_requester = h.row, h.is_requester
+            w.click = function(c, window, arg) h.command(c, window or "chest", arg or 0) w.run() end
+            w.row = h.row
         end, tick = function() end, clear = function() w.panel = {} end,
         show_rows = function(rows) w.updates = (w.updates or 0) + 1 return w.rows ~= nil end,
-        editor_open = function(window) return w.rows ~= nil and w.editor_window == window end,
-        close_editor = function() w.rows = nil end,
-        open_editor = function(window, rows) w.editor_window, w.rows = window, rows end,
+        panel_open = function(window) return w.rows ~= nil and w.editor_window == window end,
+        panel_container = function() return w.window end,
+        close_panel = function() w.rows, w.content = nil, nil end,
+        open_panel = function(window, content) w.editor_window, w.content, w.rows = window, content, content.rows or {} end,
         add = function(_, text, style) w.panel[#w.panel + 1] = style .. "=" .. text end }
     Key = setmetatable({}, { __index = function(_, k) return k end })
     RegisterKeyBind = function(k, f) w.binds[k] = f end
@@ -370,7 +374,7 @@ function T.keep_list_saves_after_the_last_click()
     w.row("maxup", 2) w.row("drop", 1)
     assert(w.list("host") == "Stone = 5;Wood = 50;")
     w.run()
-    assert(w.list("host") == "Wood = 50-60;" and w.panel[1] == "good=Keep list saved", w.list("host"))
+    assert(w.list("host") == "Wood = 50-60;" and w.panel[1] == "good=Saved", w.list("host"))
     w.row("mindown", 2) w.press("F10")
     assert(w.list("host") == "Wood = 40-60;", "a command saves the edits first")
     w.click("edit", "inventory")
@@ -390,12 +394,136 @@ function T.keep_list_puts_problems_first_and_counts_live()
     w.rows = nil w.bag[3].count = 6 w.run() w.bag[3].count = 7 w.run()
     assert(w.updates == 2, "counting stops after the window closed")
 end
-function T.requester_buttons_follow_the_open_chest()
+-- Every button in the open panel, as "command" or "command:text".
+local function panel_buttons(w)
+    local found = {}
+    for _, line in ipairs(w.content.lines) do
+        for _, b in ipairs(line.buttons or {}) do found[#found + 1] = b.command .. (b.text and ":" .. b.text or "") end
+    end
+    return table.concat(found, "|")
+end
+function T.chest_setup_follows_the_open_chest()
     local w = requester_world()
-    assert(w.is_requester("near") == true and w.is_requester("s") == false)
-    assert(w.is_requester("other") == false and w.is_requester("nowhere") == false)
+    w.window = "s" w.click("setup")
+    local filters = "|onlyitems|onlytypes|acceptall"
+    assert(panel_buttons(w) == "storage:[S] Wood|input:[IN] Wood|requester:[R] Wood" .. filters, panel_buttons(w))
+    assert(#w.rows == 0 and w.content.rows == nil)
+    w.window = "near" w.run()
+    assert(w.rows == nil, "the panel closes when another chest is open")
+    w.click("setup")
+    assert(panel_buttons(w):find("|add:Add what it holds|request:Replace with what it holds", 1, true))
+    w.click("setup") assert(w.rows == nil)
+    w.window = nil w.click("setup") assert(w.rows == nil and w.panel[1]:find("which chest is open"), w.panel[1])
+    w.host, w.window = false, "near" w.click("setup")
+    assert(panel_buttons(w) == "storage|input|requester" .. filters .. "|add:Add what it holds|request:Replace with what it holds|chest", panel_buttons(w))
+    w.click("setup") w.window = "s" w.click("setup")
+    assert(panel_buttons(w) == "storage|input|requester" .. filters)
+    w.click("setup") w.window = "other" w.click("setup")
+    assert(panel_buttons(w):find("|chest$"), "a chest without a known name may be an [R] chest")
+    w.window = "AB" w.click("storage")
+    assert(w.sent[1] == "!storage #AB", w.sent[1])
+end
+function T.chest_gets_a_name_from_its_content()
+    local w = requester_world()
+    w.window = "near" w.click("setup") w.click("storage")
+    assert(w.chests[2].name == "[S] Wood" and w.last():find("the chest is now '[S] Wood'", 1, true), w.last())
+    assert(not panel_buttons(w):find("add:"), "the open panel follows the new name")
+    w.chests[2].slots = {}
+    w.click("input") assert(w.chests[2].name == "[IN] Wood", "an empty chest keeps its own text")
+    w.type(w.friend, "!requester wood") assert(w.chests[2].name == "[R] Wood", w.last())
+    w.chests[4].slots = {} w.window = "other" w.click("requester") assert(w.chests[4].name == "[R]")
+    w.broken = true w.click("storage")
+    assert(w.last():find("did not change the name") and w.chests[4].name == "[R]", w.last())
+end
+function T.request_list_has_a_min_and_max()
+    local w = requester_world()
+    w.window = "near" w.click("setup")
+    assert(#w.rows == 0) w.click("add")
+    assert(#w.rows == 1 and w.rows[1].have == 60 and w.rows[1].min == 60, w.last())
+    w.row("maxup", 1) for _ = 1, 4 do w.row("mindown", 1) end w.run()
+    w.press("F10") assert(w.last():find("Complete: Wood x60 %(20%-70%)"), w.last())
+    w.click("add") assert(w.last():find("holds nothing new") and w.rows[1].min == 20, w.last())
+    local slot1 = w.chests[2].slots[1]
+    slot1.count = 30 w.run() assert(w.rows[1].have == 30)
+    w.window = nil w.run(300) assert(slot1.count == 30, "nothing moves between Min and Max")
+    slot1.count = 5 w.run(300) assert(slot1.count == 20, "filled up to Min")
+    w.chests[2].slots[2] = slot(1, "Wood", 90) w.chests[3].slots[2] = slot(1) w.run(300)
+    assert(slot1.count + w.chests[2].slots[2].count == 70, "emptied down to Max")
+end
+function T.restock_deposits_then_refills()
+    local w = boot({ bag = { slot(0, "Wood", 50), slot(1, "Arrow", 20), slot(2) }, chests = { { key = "a", name = "[S]", slots = { slot(0, "Arrow", 90), slot(1) } } } })
+    w.press("F4") assert(w.last():find("No keep list"), w.last())
+    w.press("F8") w.bag[1].count, w.bag[2].count, w.bag[3].item, w.bag[3].count = 70, 5, "Ore", 3
+    w.press("F4")
+    assert(w.bag[1].count == 50 and w.bag[2].count == 20 and w.bag[3].count == 3)
+    assert(w.last():find("20 items stored, 15 taken. No chest for: Ore x3", 1, true), w.last())
+end
+function T.each_keep_list_is_separate()
+    local w = boot({ bag = { slot(0, "Wood", 50) }, chests = { { key = "a", name = "[S]", slots = { slot(0) } } } })
+    w.press("F8") w.click("edit")
+    assert(w.content.title == "Keep list: Default" and #w.rows == 1)
+    assert(panel_buttons(w) == "use:Default|use:Exploring|use:Boss fight|use:Building" and w.content.lines[1].buttons[1].active)
+    w.row("minup", 1) w.click("use", "chest", 3)
+    assert(w.content.title == "Keep list: Boss fight" and #w.rows == 0 and w.list("host") == "Wood = 60;", "edits go to the list they were made in")
+    assert(w.last():find("Boss fight, which is still empty"), w.last())
+    w.press("F6") assert(w.bag[1].count == 50 and w.last():find("Your Boss fight list is empty"), w.last())
+    w.bag[1].count = 10 w.click("keep")
+    assert(w.list("host_bossfight") == "Wood = 10;" and w.list("host") == "Wood = 60;")
+    w.type({ id = "host" }, "!use def") assert(w.content.title == "Keep list: Default" and w.last():find("Default, 1 kind of item"), w.last())
+    w.type(w.friend, "!use") assert(w.last():find("You use Default. Type !use and one of: Default, Exploring"), w.last())
+    w.type(w.friend, "!use nope") assert(w.last():find("one of"))
+    w.type(w.friend, "!use Boss Fight") w.type(w.friend, "!keep") assert(w.list("friend_bossfight") == "Wood = 10;")
+end
+function T.other_pc_switches_lists_on_both_sides()
+    local w = boot({ bag = { slot(0, "Arrow", 5) }, chests = {} })
     w.host = false
-    assert(w.is_requester("near") == true and w.is_requester("other") == nil and w.is_requester("nowhere") == nil)
+    w.click("edit") w.click("use", "chest", 2) w.click("keep") w.row("maxup", 1) w.run(60)
+    assert(table.concat(w.sent, "|") == "!use exploring|!keep @exploring #Arrow 5|!keep @exploring #Arrow 5-6", table.concat(w.sent, "|"))
+    w.host = true
+    w.type(w.friend, "!use building") w.type(w.friend, "!keep @exploring Arrow 5-6")
+    assert(w.list("friend_exploring") == "Arrow = 5-6;" and not w.list("friend_building"), w.last())
+end
+local function stock_world()
+    return boot({ bag = { slot(0, "Ore", 9) }, chests = {
+        { key = "a", name = "[S] mats", slots = { slot(0, "Wood", 50), slot(1, "Stone", 7) } },
+        { key = "b", name = "[S]", slots = { slot(0, "Wood", 30) } },
+        { key = "c", name = "", slots = { slot(0, "Wood", 5), slot(1, "Hardwood", 2) } } } })
+end
+function T.stock_panel_shows_totals_and_places()
+    local w = stock_world()
+    w.click("stock", "inventory")
+    local function read() local t = {} for i, r in ipairs(w.rows) do t[i] = r.name .. " " .. r.have .. " " .. r.where .. " " .. tostring(r.warn) end return table.concat(t, "|") end
+    assert(read() == "Stone 7 mats nil|Wood 80 mats, [S] nil", read())
+    w.row("warnup", 1) w.run()
+    assert(w.panel[1] == "good=Saved")
+    w.click("stock", "inventory") assert(w.rows == nil) w.click("stock", "inventory")
+    assert(read() == "Stone 7 mats 10|Wood 80 mats, [S] nil", read())
+    w.type(w.friend, "!warn hard 5") assert(w.last():find("No %[S%] chest here holds 'hard'"), w.last())
+    w.type(w.friend, "!warn wood 200") assert(w.last():find("Wood warns below 200"), w.last())
+    w.type(w.friend, "!warn stone off") assert(w.last():find("doesn't warn any more"), w.last())
+    w.type(w.friend, "!warn stone") assert(w.last():find("Type !warn wood 200"), w.last())
+    w.type(w.friend, "!stock")
+    assert(w.last():find("Low: Wood 80/200\nIn storage: Stone x7, Wood x80\n", 1, true), w.last())
+    w.host = false w.click("stock") assert(w.sent[1] == "!stock")
+    w.host, w.in_base = true, false w.click("stock") assert(w.panel[#w.panel]:find("not in your base"))
+end
+function T.find_tells_which_chests_hold_an_item()
+    local w = stock_world()
+    w.type(w.friend, "!find wood")
+    assert(w.last():find("Find: wood %-+\nHardwood x2: 2 in unnamed chest\nWood x85: 50 in mats, 30 in %[S%], 5 in unnamed chest\n"), w.last())
+    w.type(w.friend, "!find gold") assert(w.last():find("No chest here holds 'gold'"), w.last())
+    w.type(w.friend, "!find") assert(w.last():find("Type !find"), w.last())
+end
+function T.low_stock_is_reported_once_until_it_recovers()
+    local w = stock_world()
+    w.run(700) assert(#w.said == 0)
+    w.type({ id = "host" }, "!warn wood 60") w.said = {}
+    w.run(700) assert(#w.said == 0, w.last())
+    w.chests[1].slots[1].count = 10 w.run(1300)
+    assert(#w.said == 1 and w.last() == "host: host > Low stock: Wood 40/60", w.last())
+    w.chests[1].slots[1].count = 90 w.run(600) w.chests[1].slots[1].item, w.chests[1].slots[1].count = nil, 0
+    w.base = "far" w.run(600)
+    assert(#w.said == 2 and w.last():find("Wood 30/60 in another base"), w.last())
 end
 function T.an_unreadable_list_fails_once()
     local w = boot({ bag = { slot(0, "Wood", 50) }, chests = {} })
@@ -427,15 +555,15 @@ end
 function T.help_lists_keys_without_chat_noise()
     local w = boot({ bag = {}, chests = {} })
     w.click("help")
-    assert(#w.said == 0 and table.concat(w.panel, "|"):find("F6 Auto-deposit\nF7 Auto-refill", 1, true))
+    assert(#w.said == 0 and table.concat(w.panel, "|"):find("F4 Restock\nF6 Auto-deposit\nF7 Auto-refill", 1, true))
     w.type(w.friend, "!help")
-    assert(w.last():find("Keys: F6 Auto-deposit", 1, true) and w.last():find("!takegold", 1, true), w.last())
+    assert(w.last():find("Keys: F4 Restock, F6 Auto-deposit", 1, true) and w.last():find("!takegold", 1, true), w.last())
     w.host = false w.panel = {} w.click("help")
     assert(#w.panel > 0 and #w.sent == 0)
 end
 function T.every_command_has_a_label()
     local w, labels = requester_world(), require("labels")
-    for _, command in ipairs({ "deposit", "refill", "keep", "list", "mine", "chest", "request", "check", "storegold", "takegold", "help", "onlyitems", "onlytypes", "acceptall" }) do
+    for _, command in ipairs({ "deposit", "refill", "keep", "list", "mine", "chest", "request", "check", "storegold", "takegold", "help", "restock", "use", "stock", "find", "warn", "add", "storage", "input", "requester", "onlyitems", "onlytypes", "acceptall" }) do
         w.said = {} w.type(w.friend, "!" .. command)
         assert(w.last():find("friend > " .. labels[command], 1, true), command)
     end

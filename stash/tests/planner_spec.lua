@@ -97,4 +97,14 @@ function T.editor_clicks_keep_min_below_max()
     P.edit(row, "nomax") assert(row.max == 150)
     P.edit(row, "drop") assert(row.dropped) P.edit(row, "drop") assert(not row.dropped)
 end
+function T.warning_amounts_go_in_round_steps()
+    local row, seen = {}, {}
+    for i = 1, 4 do P.edit(row, "warnup") seen[i] = row.warn end
+    assert(table.concat(seen, " ") == "10 20 50 100")
+    row.warn = 130 P.edit(row, "warndown") assert(row.warn == 100)
+    row.warn = 130 P.edit(row, "warnup") assert(row.warn == 200)
+    row.warn = 99999 P.edit(row, "warnup") assert(row.warn == 99999)
+    row.warn = 1 P.edit(row, "warndown") assert(row.warn == nil)
+    P.edit(row, "warndown") assert(row.warn == nil)
+end
 return T

@@ -50,7 +50,7 @@ local function widget(class, own_name, extra)
 end
 
 local BUTTON = "WBP_Menu_btn_C"
-local world, hooks, hovers, notify, event_at, clock, logs, objects, requester
+local world, hooks, hovers, notify, event_at, clock, logs, objects
 local function window(root_class, outer)
     local root = widget(root_class or "CanvasPanel", "Root")
     local w = widget("Window", "W" .. address, outer)
@@ -62,7 +62,7 @@ local function window(root_class, outer)
 end
 local function boot()
     world, hooks, hovers, notify, event_at, clock, logs = { WBP_ItemChest_C = {}, WBP_InventoryEquipment_C = {} }, {}, {}, {}, 1, 100, {}
-    objects, requester = {}, function() return true end
+    objects = {}
     FName = function(s) return s end
     FText = function(s) return s end
     LoadAsset = function() end
@@ -85,8 +85,8 @@ local function boot()
         set_icon = function(image, item) assert(item, "no item") image.icon = item end }
     package.loaded.ui = nil
     local ui, got = dofile(SCRIPTS .. "/ui.lua"), {}
-    ui.start({ command = function(command, panel) got[#got + 1] = panel .. ":" .. command end,
-        row = function(action, row) got[#got + 1] = action .. row end, is_requester = function(c) return requester(c) end })
+    ui.start({ command = function(command, panel, arg) got[#got + 1] = panel .. ":" .. command .. (arg > 0 and arg or "") end,
+        row = function(action, row) got[#got + 1] = action .. row end })
     local function run(n) for _ = 1, n or 6 do ui.tick() end end
     return ui, got, run
 end
@@ -117,13 +117,23 @@ local function answer(root)
 end
 local function click(button) for _, hook in ipairs(hooks) do hook({ get = function() return button end }) end end
 
+local function keep_list(rows)
+    return { title = "Keep list", buttons = { { command = "keep", text = "Add" }, { command = "close" } }, lines = { { style = "text", text = "Hint" } },
+        layout = "range", rows = rows }
+end
+local function side_list(root) return root.children[2].children[1].children[1].children[1] end
+local function side_button(root, command)
+    local found
+    walk(root.children[2], function(w) if w.class == BUTTON and w.own:find("_" .. command .. "_") then found = w end end)
+    return found
+end
 local T = {}
 function T.adds_one_panel_per_window()
     local _, _, run = boot()
     local chest, bag = open("WBP_ItemChest_C", run), open("WBP_InventoryEquipment_C", run)
     assert(chest.children[1].children[1].brush.A == require("config").buttons.background)
     notify.WBP_ItemChest_C() run()
-    assert(#chest.children == 1 and select(2, buttons(chest)) == 11 and select(2, buttons(bag)) == 6 and #hooks == 1)
+    assert(#chest.children == 1 and select(2, buttons(chest)) == 9 and select(2, buttons(bag)) == 8 and #hooks == 1)
     local second = open("WBP_ItemChest_C", run)
     assert(#second.children == 1 and #chest.children == 1)
 end
@@ -137,11 +147,11 @@ function T.chest_buttons_are_apart_from_personal_ones()
         return table.concat(seen, ", ")
     end
     local chest, bag = open("WBP_ItemChest_C", run), open("WBP_InventoryEquipment_C", run)
-    local common = "[My items], Auto-deposit, F6, Auto-refill, F7, Keep list, [My gold], Deposit gold, Take gold, "
-    assert(layout(chest) == common .. "[Chest filter], Only these items, Only these types, Accept everything, [This chest], Show [R] list, Update [R] list, F5, Help", layout(chest))
+    local common = "[My items], Restock, F4, Auto-deposit, F6, Auto-refill, F7, Keep list, Base stock, [My gold], Deposit gold, Take gold, "
+    assert(layout(chest) == common .. "[This chest], Chest setup, Help", layout(chest))
     assert(layout(bag) == common .. "Help", layout(bag))
-    click(buttons(chest).chest)
-    assert(got[1] == "chest:chest")
+    click(buttons(chest).setup)
+    assert(got[1] == "chest:setup")
 end
 function T.click_runs_the_command_once()
     local _, got, run = boot()
@@ -152,10 +162,11 @@ function T.click_runs_the_command_once()
     click(buttons(root).deposit)
     assert(#got == 2)
 end
-function T.saving_a_list_needs_two_clicks()
-    local _, got, run = boot()
+function T.replacing_a_list_needs_two_clicks()
+    local ui, got, run = boot()
     local root = open("WBP_ItemChest_C", run)
-    local keep = buttons(root).request
+    ui.open_panel("chest", { title = "Chest setup", buttons = {}, lines = { { buttons = { { command = "request" } } } } }) run()
+    local keep = side_button(root, "request")
     click(keep) run()
     assert(#got == 0 and answer(root):find("Click again"))
     clock = clock + 1 click(keep)
@@ -208,25 +219,19 @@ function T.hooks_again_when_the_button_class_is_reloaded()
     click(buttons(root).deposit)
     assert(#got == 1 and got[1] == "inventory:deposit")
 end
-local function side_list(root) return root.children[2].children[1].children[1].children[1] end
-local function side_button(root, command)
-    local found
-    walk(root.children[2], function(w) if w.class == BUTTON and w.own:find("_" .. command .. "_") then found = w end end)
-    return found
-end
 function T.keep_list_builds_rows_and_reports_clicks()
     local ui, got, run = boot()
     local root = open("WBP_InventoryEquipment_C", run)
-    assert(not ui.editor_open("inventory"))
+    assert(not ui.panel_open("inventory"))
     local rows = {}
     for i = 1, 5 do rows[i] = { item = "id" .. i, name = "Item" .. i, have = i + 1, min = i, max = i } end
     rows[1].have, rows[5].max = 0, nil
-    ui.open_editor("inventory", rows) ui.tick()
-    local list = side_list(root)
-    assert(ui.editor_open("inventory") and not ui.editor_open("chest") and #list.children == 5, "three header lines and two items")
+    ui.open_panel("inventory", keep_list(rows)) ui.tick()
+    local list = side_list(root).children[4]
+    assert(ui.panel_open("inventory") and not ui.panel_open("chest") and #list.children == 2, "two items in a tick")
     run()
-    assert(#list.children == 8)
-    local function cells(i) return list.children[i + 3].children[1].children end
+    assert(#list.children == 5)
+    local function cells(i) return list.children[i].children[1].children end
     local function text(i, column) return cells(i)[column].children[1] end
     local function read(i) return table.concat({ text(i, 2).text, text(i, 3).text, text(i, 5).text, text(i, 8).text }, " ") end
     assert(read(1) == "Item1 0 1 1" and read(5) == "Item5 6 5 no max", read(5))
@@ -239,28 +244,64 @@ function T.keep_list_builds_rows_and_reports_clicks()
     assert(read(3) == "Item3 4 4 3", read(3))
     rows[3].dropped = true ui.show_rows({ [3] = rows[3] })
     assert(read(3) == "Item3 4 - -")
-    ui.open_editor("inventory", rows) ui.tick()
+    ui.open_panel("inventory", keep_list(rows)) ui.tick()
     assert(#root.children == 2 and ui.show_rows({ [5] = rows[5] }), "a row that is not built yet is skipped")
     click(side_button(root, "keep"))
     assert(got[#got] == "inventory:keep")
     click(side_button(root, "close")) run()
-    assert(#root.children == 1 and not ui.editor_open("inventory") and not ui.show_rows({}))
+    assert(#root.children == 1 and not ui.panel_open("inventory") and not ui.show_rows({}))
+end
+function T.setup_panel_has_lines_of_buttons()
+    local ui, got, run = boot()
+    local root, w = open("WBP_ItemChest_C", run)
+    assert(ui.panel_container() == nil)
+    ui.open_panel("chest", { title = "Keep list", buttons = { { command = "close" } }, lines = { { style = "title", text = "Name" },
+        { buttons = { { command = "use", arg = 1, text = "One", active = true }, { command = "use", arg = 2, text = "Two" }, { command = "add" } } } } })
+    run()
+    assert(ui.panel_container() == w.container and ui.show_rows({}))
+    local line = side_list(root).children[3].children
+    assert(#line == 3 and line[1].width == 190)
+    local one, two = line[1].children[1].children, line[2].children[1].children
+    assert(one[3].text == "One" and one[3].color.R == 0.3 and two[3].text == "Two" and two[3].color.R == 1)
+    click(one[2]) click(two[2]) click(line[3].children[1].children[2])
+    assert(table.concat(got, " ") == "chest:use1 chest:use2 chest:add", table.concat(got, " "))
+    w.hidden = true
+    assert(ui.panel_container() == nil and not ui.panel_open("chest"))
+    ui.close_panel()
+    assert(#root.children == 1)
+end
+function T.stock_rows_show_places_and_warnings()
+    local ui, _, run = boot()
+    local root = open("WBP_InventoryEquipment_C", run)
+    local rows = { { item = "a", name = "Wood", have = 5, where = "mats", warn = 10 }, { item = "b", name = "Ore", have = 5, where = "x" } }
+    ui.open_panel("inventory", { title = "Base stock", buttons = {}, lines = {}, layout = "stock", rows = rows, headings = { have = "Total" } }) run()
+    local function read(line)
+        local t = {}
+        walk(line, function(c) if c.class == "TextBlock" then t[#t + 1] = c.text end end)
+        return table.concat(t, " ")
+    end
+    local list = side_list(root)
+    assert(read(list.children[2]) == "Item Total Stored in Warn below", read(list.children[2]))
+    local lines = list.children[3].children
+    assert(read(lines[1]) == "Wood 5 mats - 10 +" and read(lines[2]) == "Ore 5 x - off +", read(lines[1]))
+    assert(lines[1].children[1].children[3].children[1].color.G == 0.4 and lines[2].children[1].children[3].children[1].color.R == 1)
+    rows[2].warn = 1 ui.show_rows({ [2] = rows[2] }) assert(read(lines[2]) == "Ore 5 x - 1 +")
 end
 function T.keep_list_ignores_closed_windows()
     local ui, _, run = boot()
     local old, old_window = open("WBP_InventoryEquipment_C", run)
-    ui.open_editor("inventory", {}) run()
+    ui.open_panel("inventory", keep_list({})) run()
     old_window.hidden = true
     local new = open("WBP_InventoryEquipment_C", run)
-    assert(not ui.editor_open("inventory"), "the closed window's list does not count")
-    ui.open_editor("inventory", {}) run()
-    assert(#new.children == 2 and side_list(new).children[2].text:find("empty"))
+    assert(not ui.panel_open("inventory"), "the closed window's list does not count")
+    ui.open_panel("inventory", keep_list({})) run()
+    assert(#new.children == 2 and #old.children == 1, "the closed window lost its list")
 end
 function T.a_broken_icon_leaves_the_row_usable()
     local ui, _, run = boot()
     local root = open("WBP_InventoryEquipment_C", run)
-    ui.open_editor("inventory", { { name = "Odd", have = 1, min = 1, max = 1 } }) run()
-    assert(#side_list(root).children[4].children[1].children == 11 and logs[#logs]:find("item icon"))
+    ui.open_panel("inventory", keep_list({ { name = "Odd", have = 1, min = 1, max = 1 } })) run()
+    assert(#side_list(root).children[4].children[1].children[1].children == 11 and logs[#logs]:find("item icon"))
 end
 function T.buttons_light_up_under_the_mouse()
     local _, _, run = boot()
@@ -278,19 +319,6 @@ function T.buttons_light_up_under_the_mouse()
     first.hovered = true hover(first)
     objects = {} run()
     assert(#logs == 1 and logs[1]:find("font"), logs[2])
-end
-function T.requester_buttons_only_show_for_requesters()
-    local _, _, run = boot()
-    requester = function(container) if container == "r" then return true elseif container == "s" then return false end end
-    local root, w = open("WBP_ItemChest_C", run)
-    local group = root.children[1].children[1].children[1].children[4]
-    assert(group.own:find("chest_group") and group.visibility == 4, "unknown chests show them")
-    w.container = "s" run()
-    assert(group.visibility == 1)
-    w.container = "r" run()
-    assert(group.visibility == 4)
-    requester = function() error("no") end w.container = "s" run()
-    assert(group.visibility == 4)
 end
 function T.text_copies_the_games_font_without_changing_it()
     local _, _, run = boot()
@@ -313,9 +341,9 @@ function T.long_answers_open_beside_the_buttons()
         ui.add("inventory", "9 complete", "title") ui.add("inventory", "Complete (9)", "ok")
         ui.add("inventory", "a\nb\nc\nd\ne\nf\ng\nh\ni", "text") run()
     end
-    ui.open_editor("inventory", { { item = "Wood", name = "Wood", have = 1, min = 1, max = 1 } }) run()
+    ui.open_panel("inventory", keep_list({ { item = "Wood", name = "Wood", have = 1, min = 1, max = 1 } })) run()
     click(help) long_answer()
-    assert(#root.children == 2 and not ui.editor_open("inventory") and answer(root) == "9 complete", answer(root))
+    assert(#root.children == 2 and not ui.panel_open("inventory") and answer(root) == "9 complete", answer(root))
     local list = root.children[2].children[1].children[1].children[1]
     assert(#list.children == 3 and list.children[2].text == "Complete (9)")
     clock = clock + 1 click(help) run()

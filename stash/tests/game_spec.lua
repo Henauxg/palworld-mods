@@ -148,6 +148,18 @@ function T.container_of_matches_the_open_chest()
     G.open(chest)
     assert(G.container_of(chest) == chest.container)
 end
+function T.renames_the_chest_by_its_own_id()
+    local real, asked = controller.Transmitter, nil
+    controller.Transmitter = { GetMapObject = function() return { RequestChangeCustomName_ToServer = function(_, chest_id, text) asked = chest_id.A .. text end } end }
+    local p = G.player(controller)
+    local chest = G.chests(p.pawn)[1]
+    G.rename(controller, chest, "[S] Wood")
+    controller.Transmitter = real
+    assert(asked == "2[S] Wood" and G.name_of(p.pawn, chest) == "ore [D]")
+    assert(G.longest_name(p.pawn) == 24)
+    utility.GetGameSetting = function() return { MapObjectCustomNameMaxLength = 32 } end
+    assert(G.longest_name(p.pawn) == 32)
+end
 function T.filter_requests_go_to_the_open_container()
     local calls = {}
     local real = controller.Transmitter

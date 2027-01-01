@@ -46,21 +46,30 @@ function K.format(keep)
     return table.concat(lines, "\n") .. "\n"
 end
 
--- Returns nil when the player has no list yet.
-function K.load(path)
+-- Returns nil when there is no such file.
+function K.read(path)
     local file = io.open(path, "r")
-    if not file then return nil, {} end
+    if not file then return nil end
     local text = file:read("a")
     file:close()
-    return K.parse(text)
+    return text
 end
 
-function K.save(path, keep)
+function K.write(path, text)
     local file, problem = io.open(path, "w")
     if not file then return false, problem end
-    file:write(K.format(keep))
+    file:write(text)
     file:close()
     return true
 end
+
+-- Returns nil when there is no list yet.
+function K.load(path)
+    local text = K.read(path)
+    if not text then return nil, {} end
+    return K.parse(text)
+end
+
+function K.save(path, keep) return K.write(path, K.format(keep)) end
 
 return K

@@ -1,6 +1,7 @@
 return {
     -- Key names come from the UE4SS Key table.
     keys = {
+        restock = "F4",
         deposit = "F6",
         refill = "F7",
         save_keep = "F8",
@@ -27,6 +28,12 @@ return {
 
     -- true: deposit, refill and keep lists leave your gold alone. The gold buttons still move it.
     ignore_gold = true,
+
+    -- Extra keep lists, next to the default one. Use letters, digits and spaces: the name becomes a file name.
+    keep_lists = { "Exploring", "Boss fight", "Building" },
+
+    -- How often the base stock is compared with the amounts to warn about.
+    low_stock_seconds = 60,
 
     -- How often input chests are emptied and requester chests are filled.
     automation = true,
