@@ -19,6 +19,8 @@ local map = {
     location(3, 21, 0, -42000, { FastTravelPointID = name("FTPoint11") }),
     location(3, 22, 0, 0, { FastTravelPointID = name("FTPoint99"), closed = true }),
     location(9, 31, 0, 0),
+    location(13, 41, 700, 800, { GetOwnerPlayerUId = function() return id(5) end }),
+    location(13, 42, 1, 1, { GetOwnerPlayerUId = function() return id(6) end }),
 }
 local character = obj({ K2_GetActorLocation = function() return at(0, 0) end, bIsBattleMode = false })
 local state = obj({ PlayerUId = id(5), IsPlayerDying = function() return false end, IsInStage = function() return false end })
@@ -72,6 +74,10 @@ function T.other_players_come_with_their_last_position()
     character.GetWorld = function() return { GameState = { PlayerArray = { ForEach = function(_, f) for i, s in ipairs(all) do f(i, s) end end } } } end
     local others = G.other_players(G.player())
     assert(#others == 2 and others[1].name == "Ann" and others[1].x == 200 and others[1].y == 7 and others[2].name == "Zoe")
+end
+function T.only_the_players_own_bag_counts()
+    local found = G.dropped(G.player())
+    assert(#found == 1 and found[1].name == "Your bag" and found[1].x == 700 and found[1].y == 800)
 end
 function T.travel_only_to_open_places()
     assert(G.travel(G.player(), G.guid_key(id(11))) and travelled[1] == 11)

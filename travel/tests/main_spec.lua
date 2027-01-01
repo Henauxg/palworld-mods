@@ -15,6 +15,7 @@ local function boot()
         current_base = function() return w.here end, blocked = function() return w.reason end,
         places = function() return copy(w.bases), copy(w.points) end,
         other_players = function() if w.broken then error("no") end return w.others or {} end,
+        dropped = function() return w.dropped or {} end,
         travel = function(_, id) w.travelled[#w.travelled + 1] = id return not w.refuse end,
         watch_travel = function(f) w.visit = f end, watch_chat = function(f) w.chat = f end,
         tell = function(_, t) if w.joined then return false end w.said[#w.said + 1] = t return true end,
@@ -98,6 +99,9 @@ function T.players_show_the_closest_open_place()
     assert(read() == "Ann L1 120 m from Dunes|Bob LB 5 m from Base 2|Cy L2 480 m from Hills|Di L2 3.0 km from Hills", read())
     w.points[1].metres = 10
     assert(not read():find("Ann"), "already at that point")
+    w.dropped = { { name = "Your bag", x = 201000, y = 0 } }
+    local bag = w.ui.list(true).dropped
+    assert(#bag == 1 and bag[1].location_id == "L2" and bag[1].detail == "10 m from Hills")
     local logged = #w.log w.broken = true
     assert(read() == "" and read() == "" and #w.log == logged + 1 and #w.ui.list().bases == 1, "the rest of the list stays")
 end

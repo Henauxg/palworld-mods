@@ -15,6 +15,7 @@ Each player who wants the list installs the mod on their own PC.
 Open the map in one of your bases, or use a travel point. The list is on the right side.
 
 - **Bases**: your guild's other bases.
+- **Dropped**: shows after you die, with the open travel point or own base closest to your bag. It disappears when the bag does.
 - **Go back**: shows after you travel to a base from outside your bases. It goes to the open travel point closest to where you were, and disappears once you use a travel point.
 - **Players**: the other players, each with the open travel point or own base closest to them. Click to travel there. It doesn't show players in a dungeon, or players who are closest to where you already are. Positions are from when you opened the map.
 - **Favourites**: travel points you marked with the star beside their name. Click the star again to remove one.

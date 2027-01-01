@@ -2,6 +2,7 @@
 local G = {}
 
 local FAST_TRAVEL, BASE = 3, 4       -- EPalLocationType
+local DROPPED = { [12] = "Your Pals", [13] = "Your bag" }    -- what a player leaves where they die
 local TRAVEL_POINT_NAMES = 25        -- EPalLocalizeTextCategory::MapRespawnPoint
 local DIRECTIONS = { [0] = "N", "NE", "E", "SE", "S", "SW", "W", "NW" }
 local UNNAMED_BASE = "テンプレート名"    -- part of the placeholder the game gives to bases without a name
@@ -154,6 +155,19 @@ function G.other_players(player)
     end)
     table.sort(others, function(a, b) return a.name < b.name end)
     return others
+end
+
+-- What this player dropped when they died, as { name, x, y }.
+function G.dropped(player)
+    local found = {}
+    each_location(player.controller, function(location, kind)
+        if DROPPED[kind] and guid_key(location:GetOwnerPlayerUId()) == player.key then
+            local at = location:GetLocation()
+            found[#found + 1] = { name = DROPPED[kind], x = at.X, y = at.Y }
+        end
+    end)
+    table.sort(found, function(a, b) return a.name < b.name end)
+    return found
 end
 
 -- Why the player can't travel now, or nil. Travelling in these states can leave the game in a broken state.

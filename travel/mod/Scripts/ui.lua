@@ -78,13 +78,17 @@ end
 
 local function add_note(tree, column, text, color) W.add(column, W.text(tree, text, 9, color), 5, 0, 2, 6) end
 
--- list: { bases, players, favourites, recent, back, note }, or nil to hide the panel. `back` is a single place.
+-- list: { dropped, bases, players, favourites, recent, back, note }, or nil to hide the panel. `back` is a single place.
 local function render(name, panel, tree, list)
     panel:SetVisibility(list and W.SHOWN or W.HIDDEN)
     if not list then return end
     local column = panel:GetChildAt(0):GetChildAt(0)
     column:ClearChildren()
     if list.note then add_note(tree, column, list.note, W.COLORS.problem) end
+    if #list.dropped > 0 then
+        W.add(column, W.heading(tree, "Dropped"), 0, 0, 0, 4)
+        add_buttons(name, tree, column, list.dropped)
+    end
     if list.back then
         W.add(column, W.heading(tree, "Go back"), 0, 0, 0, 4)
         add_buttons(name, tree, column, { list.back })

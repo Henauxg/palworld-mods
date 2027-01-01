@@ -54,7 +54,7 @@ local function boot()
     package.loaded.widgets, package.loaded.ui = nil, nil
     local ui = require("ui")
     s.ui = ui
-    s.list = { bases = { { location_id = "1B", name = "Base 2", detail = "1 km N" } }, players = {}, favourites = {}, recent = {} }
+    s.list = { bases = { { location_id = "1B", name = "Base 2", detail = "1 km N" } }, dropped = {}, players = {}, favourites = {}, recent = {} }
     ui.start({ current_base = function() return s.here end, list = function(anywhere) s.lists = s.lists + 1 return (s.here or anywhere) and s.list or nil end,
         pick = function(action, id, anywhere) s.picks[#s.picks + 1] = (action == "go" and "" or action .. " ") .. id .. (anywhere and " map" or "") end })
     function s.run(n) for _ = 1, n or 10 do ui.tick() end end
@@ -90,11 +90,11 @@ function T.shows_bases_and_recent_points()
     assert(texts(root) == "Bases|Base 2|1 km N|Recent|Travel points you use on the map appear here.", texts(root))
     assert(root.children[1].visibility == 4)
     local dunes, hills = { location_id = "11", name = "Dunes", detail = "2 km S" }, { location_id = "12", name = "Hills", detail = "3 km S", favourite = true }
-    s.list = { bases = {}, players = { { location_id = "11", name = "Ann", detail = "5 m from Dunes" } }, favourites = {}, recent = { dunes }, note = "Careful" }
+    s.list = { bases = {}, dropped = {}, players = { { location_id = "11", name = "Ann", detail = "5 m from Dunes" } }, favourites = {}, recent = { dunes }, note = "Careful" }
     s.ui.refresh() s.run()
     assert(texts(root) == "Careful|Bases|No other base.|Players|Ann|5 m from Dunes|Recent|Dunes|2 km S|☆", texts(root))
-    s.list = { bases = {}, players = {}, favourites = { hills }, recent = {}, back = dunes } s.ui.refresh() s.run()
-    assert(texts(root) == "Go back|Dunes|2 km S|Bases|No other base.|Favourites|Hills|3 km S|★|Recent|Travel points you use on the map appear here.", texts(root))
+    s.list = { bases = {}, dropped = { { location_id = "11", name = "Your bag", detail = "9 m from Dunes" } }, players = {}, favourites = { hills }, recent = {}, back = dunes } s.ui.refresh() s.run()
+    assert(texts(root) == "Dropped|Your bag|9 m from Dunes|Go back|Dunes|2 km S|Bases|No other base.|Favourites|Hills|3 km S|★|Recent|Travel points you use on the map appear here.", texts(root))
     hooks.Click({ get = function() return button(root, "star_12") end })
     assert(s.picks[1] == "star 12")
 end
