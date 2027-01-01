@@ -5,15 +5,18 @@ local function describe(counts, types, longest) return S.describe(counts, same, 
 
 function T.few_items_give_their_names()
     assert(describe({ Wood = 5 }) == "Wood" and describe({}) == nil)
-    assert(describe({ Wood = 5, Stone = 9 }, { Wood = "Material", Stone = "Material" }) == "Stone, Wood", "the largest amount first")
+    assert(describe({ Wood = 5, Stone = 9 }, { Wood = "Material", Stone = "Material" }) == "Stone & Wood", "the largest amount first")
 end
 function T.many_items_give_their_types()
     local types = { A = "Food", B = "Food", C = "Ammo", D = "Weapon", E = "Ammo", F = "Ammo" }
-    assert(describe({ A = 1, B = 1, C = 1, D = 1, E = 1, F = 1 }, types) == "Ammo, Food")
+    assert(describe({ A = 1, B = 1, C = 1, D = 1, E = 1, F = 1 }, types) == "Ammo & Food")
     assert(describe({ A = 1, B = 1, C = 1, D = 1, E = 1, F = 1 }, types, 8) == "Ammo")
     assert(describe({ C = 1, D = 1, E = 1, F = 1, G = 1 }, { C = "Ammo" }) == "Ammo")
     assert(describe({ ["Long name one"] = 1, ["Long name two"] = 1 }, { ["Long name one"] = "Ore", ["Long name two"] = "Ore" }, 20) == "Ore")
-    assert(describe({ A = 1, B = 1, C = 1, D = 1 }, {}, 5) == "A, B,")
+    assert(describe({ A = 1, B = 1, C = 1, D = 1 }, {}, 5) == "A & B")
+end
+function T.type_ids_become_readable()
+    assert(S.type_text("Proccessing") == "Processing" and S.type_text("PalSphere") == "Pal Sphere" and S.type_text("Ore") == "Ore")
 end
 function T.names_are_cut_by_letter()
     assert(S.cut("Épée", 4) == "Épée" and S.cut("Épée", 3) == "Épé" and S.cut("Ab cd", 3) == "Ab")

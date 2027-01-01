@@ -2,6 +2,7 @@
 local S = {}
 
 local MOST_ITEMS_IN_A_NAME = 3
+local AND = " & "            -- lists of chests use commas, so a chest's own name does not
 
 local function length(text) return utf8.len(text) or #text end
 
@@ -17,6 +18,11 @@ function S.without_tags(name, tags)
         if first then name = name:sub(1, first - 1) .. " " .. name:sub(last + 1) end
     end
     return name:gsub("%s+", " "):match("^%s*(.-)%s*$")
+end
+
+-- A filter category's id as readable text. The game misspells one of them.
+function S.type_text(category)
+    return (category:gsub("Proccessing", "Processing"):gsub("(%l)(%u)", "%1 %2"))
 end
 
 -- The keys with the highest score first.
@@ -41,11 +47,11 @@ function S.describe(counts, name_of, type_of, longest)
     end
     names, types = ranked(names), ranked(types)
     if #names == 0 then return nil end
-    local all = table.concat(names, ", ")
+    local all = table.concat(names, AND)
     if #names == 1 or #types == 0 or #names <= MOST_ITEMS_IN_A_NAME and length(all) <= longest then
         return S.cut(all, longest)
     end
-    local two = table.concat(types, ", ", 1, math.min(2, #types))
+    local two = table.concat(types, AND, 1, math.min(2, #types))
     return S.cut(length(two) <= longest and two or types[1], longest)
 end
 

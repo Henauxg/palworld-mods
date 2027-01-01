@@ -543,6 +543,12 @@ local function set_filter(player, name, change, worked, summary)
     end)
 end
 
+local function type_texts(categories)
+    local texts = {}
+    for i, category in ipairs(categories) do texts[i] = stock.type_text(category) end
+    return texts
+end
+
 local function sorted_keys(set)
     local keys = {}
     for key in pairs(set) do keys[#keys + 1] = key end
@@ -576,12 +582,12 @@ function commands.onlytypes(player, name)
         if #found == 0 then return nil end
         game.accept_categories(player.controller, chest, found)
         local sections = {}
-        add_items(sections, "ok", "Accepts", found, true)
+        add_items(sections, "ok", "Accepts", type_texts(found), true)
         return sections
     end, function(chest, items)
         for category in pairs(categories(items)) do if chest.off[category] then return false end end
         return not chest.individual and next(chest.off) ~= nil
-    end, function(items) return "accepts only " .. table.concat(sorted_keys(categories(items)), ", ") end)
+    end, function(items) return "accepts only " .. table.concat(type_texts(sorted_keys(categories(items))), ", ") end)
 end
 
 function commands.acceptall(player, name)
@@ -598,7 +604,7 @@ local function suggest_name(player, chest, tag)
     local text = stock.describe(planner.totals(chest.slots), function(item) return game.item_name(player.pawn, item) end,
         function(item)
             local category = game.categories_of(player.pawn, item)[1]
-            return category and category:gsub("(%l)(%u)", "%1 %2")
+            return category and stock.type_text(category)
         end, longest) or stock.cut(stock.without_tags(chest.name, TAGS), longest)
     return text == "" and tag or tag .. " " .. text
 end
@@ -909,7 +915,7 @@ local function filter_text(chest)
     if chest.individual then return "only " .. kinds(chest.allowed) end
     local off = sorted_keys(chest.off)
     if #off == 0 then return "everything" end
-    return #off > 4 and "everything except " .. #off .. " types" or "everything except " .. table.concat(off, ", ")
+    return #off > 4 and "everything except " .. #off .. " types" or "everything except " .. table.concat(type_texts(off), ", ")
 end
 
 -- Tells if the open chest is an [R] chest. Another PC may not know a chest's name, which gives nil.
