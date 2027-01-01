@@ -53,12 +53,23 @@ The buttons at the top of the panel switch between keep lists. Every action uses
 
 "Base stock" opens a panel with everything in the base's `[S]` chests: the total, the chests that hold it, and an amount to warn below. The host gets one message when an item drops below its amount, and another only after it recovered. The mod checks once a minute, for every base.
 
+Type in the search field of Base stock or Feed boxes to only see the items with that text in their name.
+
 With several bases, the buttons at the top of Base stock show the others. They take their names from the Travel mod. In the base you are in, the panel has two more buttons:
 
 - **Tidy storage** moves items that are already in an `[S]` chest to the one that suits them best: first a chest set to exactly that item, then the one with the narrowest filter, then the one that holds the most of it.
 - **Feed boxes** sets how much of each food every feed box in the base holds. The boxes are filled from the `[S]` chests every 10 seconds. Their own filter applies, and nothing is taken out of them.
 
 "Restock when I get home", at the bottom of the keep list panel, runs Restock by itself when you arrive in one of your bases from another base, or after at least a minute outside. It is off until you turn it on, and each player has their own setting.
+
+The Palbox has a search field. It only looks, and never moves a Pal:
+
+- A name finds Pals by species or by the name you gave them: `anubis`.
+- A job finds every Pal that can do it, best first: `mining`. A number after it is the lowest level: `mining 3`.
+- `lv 40` finds Pals of level 40 and up.
+- Conditions can be combined: `anubis mining 3 lv 40`.
+
+"Show" opens the page the Pal is on and fades the other Pals on that page. Move the field with `palbox = { x = ..., y = ... }` in `data\config.lua`.
 
 Every base is separate. The mod never moves items from one base to another.
 

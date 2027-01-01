@@ -29,7 +29,7 @@ local function boot()
     store.load_names, store.save_names = load(function() return {} end), save
     LoopInGameThreadWithDelay = function(_, f) w.tick = f end
     dofile(SCRIPTS .. "/main.lua")
-    function w.run(n) for _ = 1, n or 1 do w.tick() end end
+    function w.run(n) for _ = 1, 2 * (n or 1) do w.tick() end end    -- in tenths of a second
     function w.pick(id, anywhere) w.ui.pick("go", id, anywhere) w.run() end
     function w.star(id) w.ui.pick("star", id) w.run() end
     function w.say(text) w.chat(text) w.run(5) return w.said[#w.said] end

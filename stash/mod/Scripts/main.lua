@@ -8,10 +8,12 @@ local stock = require("stock")
 local wire = require("wire")
 local VERSION = require("version")
 local update = require("update")
+local palbox = require("palbox")
 
 local TICK_MS = 100
+local UI_TICK_MS = 30          -- clicks, panels and the Palbox search
 local MOVES_PER_TICK = 8
-local SETTLE_TICKS = 10       -- wait before counting what really moved
+local SETTLE_TICKS = 5        -- wait before counting what really moved
 local RESIZE_TICKS = 3
 local PAUSE_TICKS = 600       -- rest for a chest when the game refused all its moves
 local SWEEP_TICKS = math.max(1, config.automation_seconds) * 1000 // TICK_MS
@@ -22,7 +24,7 @@ local AUTOMATION = "automation"
 local SAY_EVERY_TICKS = 5
 local LONGEST_CHAT_LINE = 100
 local SAVE_EDITS_TICKS = 10   -- wait for more clicks in the keep list before saving
-local COUNT_TICKS = 10        -- how often an open panel counts again
+local COUNT_TICKS = 5         -- how often an open panel counts again
 local STOCK_TICKS = math.max(1, config.low_stock_seconds) * 1000 // TICK_MS
 local MOST_FOUND = 10
 local TIDY_ROUNDS = 4
@@ -1172,7 +1174,7 @@ local function open_stock(player, window, base)
     lines[#lines + 1] = { style = "text", text = #rows .. " kinds of items in " .. #chests .. " " .. config.storage_tag
         .. " chests. A message tells you when one drops below its Warn below amount." }
     show_panel(player, "stock", window, { title = labels.stock .. ": " .. current.name, buttons = { { command = "close" } },
-        lines = lines, layout = "stock", rows = sorted_rows(rows), headings = { have = "Total" } },
+        lines = lines, layout = "stock", rows = sorted_rows(rows), search = true, headings = { have = "Total" } },
         { path = amounts_path(current.id), base = current.id })
 end
 
@@ -1193,7 +1195,7 @@ local function open_feed(player, window)
     show_panel(player, "feed", window, { title = labels.feed, buttons = { { command = "close" } }, lines = {
         { style = "text", text = count .. " feed boxes in this base. Each one is filled from the " .. config.storage_tag
             .. " chests up to In each box. Nothing is taken out of them." },
-    }, layout = "stock", rows = sorted_rows(rows), headings = { have = "In boxes", where = "In storage", warn = "In each box" } },
+    }, layout = "stock", rows = sorted_rows(rows), search = true, headings = { have = "In boxes", where = "In storage", warn = "In each box" } },
         { path = feed_path(base), base = base })
 end
 
@@ -1378,13 +1380,19 @@ local function offer_update(version)
     end
 end
 
+-- Forgets the open panel before another one takes its place.
+local function drop_panel()
+    save_edits()
+    side = nil
+end
+palbox.before_open = drop_panel
+
 -- Asks once, the first time the player opens a window with our buttons.
 local function show_offer()
     local window = ui.visible_window()
     if not window then return end
     offer.shown = true
-    save_edits()
-    side = nil
+    drop_panel()
     ui.open_panel(window, { title = "Update to " .. offer.version .. "?",
         buttons = { { command = "install" }, { command = "close", text = "Not now" } }, lines = {
             { style = "text", text = "The player you are with has version " .. offer.version .. " of the mods, and you have " .. VERSION .. "." },
@@ -1509,9 +1517,13 @@ local function host_player()
     if controller and game.is_host(controller) then return game.player(controller) end
 end
 
+local function answer_player()
+    read_inbox()
+    while requests[1] and tick >= (requests[1].due or 0) do handle(table.remove(requests, 1)) end
+end
+
 local function on_tick()
     tick = tick + 1
-    read_inbox()
     if tick % HELLO_TICKS == 0 then
         local ok, problem = pcall(say_hello)
         if not ok then
@@ -1523,7 +1535,6 @@ local function on_tick()
         local ok, problem = pcall(show_offer)
         if not ok then game.log("could not ask about the update: " .. tostring(problem)) end
     end
-    while requests[1] and tick >= (requests[1].due or 0) do handle(table.remove(requests, 1)) end
     if side and next(side.changed) and tick >= side.due then save_edits() end
     if side and side.live and tick % COUNT_TICKS == 0 then
         local ok, problem = pcall(update_panel)
@@ -1605,16 +1616,27 @@ game.watch_chests()
 if config.buttons.enabled then
     ui.start({
         command = function(command, panel, arg)
+            if panel == "palbox" then return palbox.on_command(command) end
             requests[#requests + 1] = { command = command, panel = panel, name = arg > 0 and tostring(arg) or nil }
         end,
-        row = on_row,
+        row = function(action, index)
+            if action == "goto" then return palbox.on_row(index) end
+            on_row(action, index)
+        end,
+        text = palbox.on_text,
     })
 end
 
 LoopInGameThreadWithDelay(TICK_MS, function()
     local ok, problem = pcall(on_tick)
     if not ok then game.log("tick failed: " .. tostring(problem)) end
+end)
+
+LoopInGameThreadWithDelay(UI_TICK_MS, function()
+    local ok, problem = pcall(answer_player)
+    if not ok then game.log("request failed: " .. tostring(problem)) end
     if not config.buttons.enabled then return end
+    palbox.tick()
     ok, problem = pcall(ui.tick)
     if not ok then game.log("buttons failed: " .. tostring(problem)) end
 end)

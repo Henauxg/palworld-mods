@@ -29,6 +29,7 @@ return {
     list = "Show list",
     check = "Check",
     help = "Help",
+    search = "Results",
     install = "Update",
     close = "Close",
 }

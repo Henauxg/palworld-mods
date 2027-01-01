@@ -14,16 +14,23 @@ local BUTTON_ASSET = "/Game/Pal/Blueprint/UI/UserInterface/MainMenu/WBP_Menu_btn
 local BUTTON_CLASS = BUTTON_ASSET .. ".WBP_Menu_btn_C"
 local CLICK, HOVER = BUTTON_CLASS .. ":AnmEvent_Click", BUTTON_CLASS .. ":AnmEvent_Hover"
 local GAME_TEXT = "BP_PalTextBlock_C"
+local TEXT_FIELD = "/Script/Pal.PalEditableTextBox"
+local SEARCH_HINT = "Name, job or level: anubis, mining 3, lv 40"
+local FILTER_HINT = "Search an item"
 local PANEL, SIDE, DETAILS, ROWS = "Stash_panel", "Stash_side", "Stash_details", "Stash_rows"
+local CANVAS = "Stash_canvas"
 local SIDE_WIDTH, SIDE_MAX_HEIGHT = 600, 700
-local ATTACH_TRIES = 5
-local ATTACH_EVERY_TICKS = 3
+local SEARCH_BUTTON, SEARCH_HEIGHT = 80, 42
+local ATTACH_AT_TICKS = { 1, 4, 10, 25, 50 }    -- a new window can need some time before it is complete
+local BUILD_S = 0.008         -- time for new rows in one tick, so the game stays smooth
+local KEY_RELEASE_TICKS = 10  -- the key that leaves a field is still down for a moment
 local DOUBLE_EVENT_S = 0.3    -- the game can report one click twice
 local ROW_DOUBLE_EVENT_S = 0.1
 local CONFIRM_S = 5
 local FILL, LEFT, CENTER, RIGHT = 0, 1, 2, 3
-local COLLAPSED, HIT_TEST_INVISIBLE = 1, 3
+local VISIBLE, COLLAPSED, HIT_TEST_INVISIBLE, ONLY_CHILDREN_HIT = 0, 1, 3, 4
 local DARK, LIT = { R = 0.02, G = 0.05, B = 0.07, A = 0.85 }, { R = 0.03, G = 0.3, B = 0.55, A = 0.95 }
+local FIELD, FIELD_ACTIVE = { R = 0.03, G = 0.06, B = 0.08, A = 1 }, { R = 0.04, G = 0.12, B = 0.18, A = 1 }
 local ROW_BACKS = { { R = 0.03, G = 0.05, B = 0.07, A = 1 }, { R = 0.015, G = 0.025, B = 0.035, A = 1 } }
 local COLORS = {
     text = { R = 1, G = 1, B = 1, A = 1 },
@@ -61,12 +68,22 @@ local WINDOWS = {
         groups = { ITEMS, GOLD, HELP },
         lines_under_buttons = 8,
     },
+    palbox = {
+        class = "WBP_PalStorageMenu_C",
+        path = "/Game/Pal/Blueprint/UI/PalStorage/WBP_PalStorageMenu.WBP_PalStorageMenu_C",
+        part = function(window) return window end,
+        groups = {},
+        search = true,        -- has a search field, with the side panel under it
+        spot = config.palbox,
+        lines_under_buttons = 4,
+    },
 }
+if not config.palbox.enabled then WINDOWS.palbox = nil end
 
-local on_command, on_row
+local on_command, on_row, on_text
 local tick = 0
 local counter = 0
-local tries = {}              -- attempts left to add the panel, by window name
+local tries = {}              -- { since, done }: attempts to add the panel, by window name
 local messages = {}           -- { text, style } entries to show, by window name
 local unshown = {}            -- windows whose entries changed
 local hooked_address
@@ -77,9 +94,16 @@ local panel_window            -- name of the window the side panel was opened in
 local panel_paths = {}        -- paths of the windows that have it
 local panel_layout
 local attached = {}           -- window names by path, for the windows that have the buttons
+local panel_rows = {}         -- the rows of the open panel
+local filter, filter_path = "", nil    -- the text in the panel's own search field, and the field
+local text_fields = {}        -- paths of all text fields, as keys
+local keys_off = false        -- whether the keys of the game's menus are off
+local typing_until = 0
 local panel_closing = false
 local pending                 -- { rows, next }: rows still to build
 local hovered                 -- path of the lit button
+local fields = {}             -- paths of the search fields, by window path
+local typed                   -- the text in the search field on the screen; nil when there is none
 local font_path               -- a game text to copy the font from; false when there is none
 local logged = {}
 
@@ -91,11 +115,19 @@ end
 local function name_of(object) return object:GetFName():ToString() end
 local function path_of(object) return object:GetFullName():match("^%S+%s+(.+)$") end
 
+local function child_of(root, prefix)
+    for i = 0, root:GetChildrenCount() - 1 do
+        local child = root:GetChildAt(i)
+        if game.valid(child) and name_of(child):find(prefix, 1, true) == 1 then return child end
+    end
+end
+
 local function place_of(window, object)
     local part = window.part(object)
     local tree = game.valid(part) and part.WidgetTree
     local root = tree and game.valid(tree) and tree.RootWidget
-    if root and game.valid(root) then return { root = root, tree = tree, object = object } end
+    if not (root and game.valid(root)) then return nil end
+    return { root = window.search and child_of(root, CANVAS) or root, tree = tree, object = object }
 end
 
 -- Every window of this kind in memory. Blueprint templates live under /Game and are skipped.
@@ -111,18 +143,17 @@ end
 
 -- The game keeps closed windows in memory for a while, so prefer the ones on the screen.
 local function open_places(window_name)
-    local all, shown = places(WINDOWS[window_name]), {}
+    local known, shown = {}, {}
+    for path, name in pairs(attached) do
+        local object = name == window_name and StaticFindObject(path)
+        known[#known + 1] = game.valid(object) and object:IsVisible() and place_of(WINDOWS[name], object) or nil
+    end
+    if #known > 0 then return known end
+    local all = places(WINDOWS[window_name])
     for _, place in ipairs(all) do
         if place.object:IsVisible() then shown[#shown + 1] = place end
     end
     return #shown > 0 and shown or all
-end
-
-local function child_of(root, prefix)
-    for i = 0, root:GetChildrenCount() - 1 do
-        local child = root:GetChildAt(i)
-        if game.valid(child) and name_of(child):find(prefix, 1, true) == 1 then return child end
-    end
 end
 
 local function column_of(panel) return panel:GetChildAt(0):GetChildAt(0) end
@@ -221,12 +252,28 @@ local function command_button(tree, window_name, button)
         button.active and COLORS.good)
 end
 
-local function place_on(root, widget, x, order)
+local function spot_of(window) return window.spot or config.buttons end
+
+local function side_width(window_name)
+    local window = WINDOWS[window_name]
+    return window.search and window.spot.width or SIDE_WIDTH
+end
+
+local function place_on(root, widget, x, y, order)
     local slot = root:AddChildToCanvas(widget)
     slot:SetAnchors({ Minimum = { X = 0.5, Y = 0.5 }, Maximum = { X = 0.5, Y = 0.5 } })
-    slot:SetPosition({ X = x, Y = config.buttons.y })
+    slot:SetPosition({ X = x, Y = y })
     slot:SetAutoSize(true)
     slot:SetZOrder(order)
+end
+
+local function add_sized(tree, line, widget, width, gap)
+    local box = create(tree, "/Script/UMG.SizeBox", "Stash_box")
+    box:SetWidthOverride(width)
+    local slot = line:AddChildToHorizontalBox(box)
+    slot:SetPadding({ Left = gap or 0, Top = 0, Right = 2, Bottom = 0 })
+    slot:SetVerticalAlignment(CENTER)
+    return box, widget and box:SetContent(widget)
 end
 
 local function add_group(tree, column, window_name, group, first)
@@ -245,22 +292,65 @@ local function add_group(tree, column, window_name, group, first)
     end
 end
 
+
+local function paint(slate_color, color)
+    local target = slate_color.SpecifiedColor
+    target.R, target.G, target.B, target.A = color.R, color.G, color.B, color.A
+    slate_color.ColorUseRule = 0
+end
+
+-- The field takes its look from its style once, when it is added to the window.
+local function style_field(field, sample)
+    local style = field.WidgetStyle
+    for _, state in ipairs({ "Normal", "Hovered", "Focused", "ReadOnly" }) do
+        paint(style["BackgroundImage" .. state].TintColor, state == "Focused" and FIELD_ACTIVE or FIELD)
+    end
+    for _, part in ipairs({ "ForegroundColor", "FocusedForegroundColor" }) do paint(style[part], COLORS.text) end
+    local text = style.TextStyle
+    paint(text.ColorAndOpacity, COLORS.text)
+    text.Font.Size = 12
+    if game.valid(sample.Font.FontObject) then
+        text.Font.FontObject, text.Font.TypefaceFontName = sample.Font.FontObject, sample.Font.TypefaceFontName
+    end
+end
+
+local function create_field(tree, name, hint)
+    local field = create(tree, TEXT_FIELD, name)
+    field:SetHintText(FText(hint))
+    local ok, problem = pcall(style_field, field, create_text(tree, "Stash_sample", "", 12, COLORS.text))
+    if not ok then log_once("could not style a search field: " .. tostring(problem)) end
+    text_fields[path_of(field)] = true
+    return field
+end
+
+local function add_search(tree, column, window_name, width)
+    local line = create(tree, "/Script/UMG.HorizontalBox", "Stash_search_line")
+    column:AddChildToVerticalBox(line)
+    local field = create_field(tree, "Stash_search", SEARCH_HINT)
+    add_sized(tree, line, field, width - SEARCH_BUTTON - 12)
+    add_sized(tree, line, command_button(tree, window_name, { command = "search" }), SEARCH_BUTTON, 4)
+    return path_of(field)
+end
+
+-- Returns the path of the search field, if the window has one.
 local function build(window_name, window, root, tree)
-    local panel = create(tree, "/Script/UMG.SizeBox", PANEL)
-    place_on(root, panel, config.buttons.x, 100)
-    panel:SetWidthOverride(config.buttons.width)
+    local panel, spot = create(tree, "/Script/UMG.SizeBox", PANEL), spot_of(window)
+    place_on(root, panel, spot.x, spot.y, 100)
+    panel:SetWidthOverride(spot.width)
     local backdrop = create(tree, "/Script/UMG.Border", "Stash_backdrop")
     panel:SetContent(backdrop)
-    backdrop:SetBrushColor({ R = 0.01, G = 0.015, B = 0.02, A = config.buttons.background })
+    backdrop:SetBrushColor({ R = 0.01, G = 0.015, B = 0.02, A = spot.background })
     backdrop:SetPadding({ Left = 3, Top = 3, Right = 3, Bottom = 3 })
     local column = create(tree, "/Script/UMG.VerticalBox", "Stash_column")
     backdrop:SetContent(column)
+    local field = window.search and add_search(tree, column, window_name, spot.width)
     for i, group in ipairs(window.groups) do add_group(tree, column, window_name, group, i == 1) end
     local back = create(tree, "/Script/UMG.Border", "Stash_answer")
     column:AddChildToVerticalBox(back)
     back:SetBrushColor({ R = 0, G = 0, B = 0, A = 0.6 })
     back:SetVisibility(COLLAPSED)
     back:SetContent(create(tree, "/Script/UMG.VerticalBox", "Stash_lines"))
+    return field
 end
 
 local function on_click(self)
@@ -334,27 +424,40 @@ local function hook_buttons()
     if not ok then log_once("buttons don't light up: " .. tostring(problem)) end
 end
 
--- Returns true when every window of this kind has its panel.
+-- A canvas over the whole window, for a window that isn't one itself.
+local function add_canvas(place)
+    local canvas = create(place.tree, "/Script/UMG.CanvasPanel", CANVAS)
+    add_layer(place.root, canvas, FILL, FILL, 0, 0)
+    canvas:SetVisibility(ONLY_CHILDREN_HIT)
+    return canvas
+end
+
+-- Returns true when it added a panel. An older window of the same kind doesn't count, because the new one may not be
+-- complete yet.
 local function attach(window_name, window)
-    local found = places(window)
-    for _, place in ipairs(found) do
+    local added = false
+    for _, place in ipairs(places(window)) do
         if not child_of(place.root, PANEL) then
             local kind = name_of(place.root:GetClass())
+            if window.search and kind == "Overlay" then place.root, kind = add_canvas(place), "CanvasPanel" end
             assert(kind == "CanvasPanel", window_name .. " window has an unexpected layout: " .. kind)
             hook_buttons()
-            build(window_name, window, place.root, place.tree)
+            fields[path_of(place.object)] = build(window_name, window, place.root, place.tree)
+            added = true
         end
         attached[path_of(place.object)] = window_name
     end
-    return #found > 0
+    return added
 end
 
--- Opens a wide scrolling panel beside the buttons and returns the box for its content.
-local function open_side(place, name)
-    local tree = place.tree
+-- Opens a wide scrolling panel beside the buttons, or under the search field. Returns the box for its content.
+local function open_side(window_name, place, name)
+    local tree, window = place.tree, WINDOWS[window_name]
+    local spot = spot_of(window)
     local side = create(tree, "/Script/UMG.SizeBox", name)
-    place_on(place.root, side, config.buttons.x + config.buttons.width + 8, 101)
-    side:SetWidthOverride(SIDE_WIDTH)
+    place_on(place.root, side, window.search and spot.x or spot.x + spot.width + 8,
+        window.search and spot.y + SEARCH_HEIGHT or spot.y, 101)
+    side:SetWidthOverride(side_width(window_name))
     side:SetMaxDesiredHeight(SIDE_MAX_HEIGHT)
     local back = create(tree, "/Script/UMG.Border", "Stash_side_back")
     side:SetContent(back)
@@ -371,27 +474,18 @@ local function close_side(root, name)
     if side then side:RemoveFromParent() end
 end
 
-local function add_sized(tree, line, widget, width, gap)
-    local box = create(tree, "/Script/UMG.SizeBox", "Stash_box")
-    box:SetWidthOverride(width)
-    local slot = line:AddChildToHorizontalBox(box)
-    slot:SetPadding({ Left = gap or 0, Top = 0, Right = 2, Bottom = 0 })
-    slot:SetVerticalAlignment(CENTER)
-    return box, widget and box:SetContent(widget)
-end
-
 -- A title with buttons on its right.
 local function add_title(tree, list, window_name, title, buttons)
     local line = create(tree, "/Script/UMG.HorizontalBox", "Stash_title_row")
     list:AddChildToVerticalBox(line):SetPadding({ Left = 8, Top = 8, Right = 8, Bottom = 4 })
-    add_sized(tree, line, create_text(tree, "Stash_title", title, 14, COLORS.title), SIDE_WIDTH - 24 - 150 * #buttons)
+    add_sized(tree, line, create_text(tree, "Stash_title", title, 14, COLORS.title), side_width(window_name) - 24 - 150 * #buttons)
     for _, button in ipairs(buttons) do add_sized(tree, line, command_button(tree, window_name, button), 144, 4) end
 end
 
 local function add_button_line(tree, list, window_name, buttons)
     local line = create(tree, "/Script/UMG.HorizontalBox", "Stash_button_line")
     list:AddChildToVerticalBox(line):SetPadding({ Left = 4, Top = 4, Right = 8, Bottom = 4 })
-    local width = (SIDE_WIDTH - 12) // #buttons - 6
+    local width = (side_width(window_name) - 12) // #buttons - 6
     for _, button in ipairs(buttons) do add_sized(tree, line, command_button(tree, window_name, button), width, 4) end
 end
 
@@ -418,7 +512,7 @@ local function show(window_name)
             local beside
             if wide then
                 close_side(place.root, SIDE)
-                beside = open_side(place, DETAILS)
+                beside = open_side(window_name, place, DETAILS)
                 add_title(place.tree, beside, window_name, labels[last_command[window_name]] or "Stash", { { command = "close" } })
             end
             for i, entry in ipairs(entries) do add_line(place.tree, i > 1 and beside or under, entry) end
@@ -457,7 +551,6 @@ end
 -- Columns of a row, in order. `value` is a text that changes, `button` is an action.
 local LAYOUTS = {
     range = {
-        per_tick = 2,
         { width = 30, icon = true },
         { width = 152, value = "name", gap = 4, wrap = true },
         { width = 64, value = "have" },
@@ -471,7 +564,6 @@ local LAYOUTS = {
         { width = 26, button = "drop", label = "x", gap = 6 },
     },
     stock = {
-        per_tick = 4,
         { width = 30, icon = true },
         { width = 152, value = "name", gap = 4, wrap = true },
         { width = 60, value = "have" },
@@ -480,8 +572,17 @@ local LAYOUTS = {
         { width = 70, value = "warn" },
         { width = 26, button = "warnup", label = "+" },
     },
+    pals = {
+        { width = 136, value = "name", gap = 6, wrap = true },
+        { width = 40, value = "level" },
+        { width = 52, value = "gender" },
+        { width = 140, value = "works", gap = 4, wrap = true },
+        { width = 48, value = "place", gap = 2 },
+        { width = 50, button = "goto", label = "Show", gap = 2 },
+    },
 }
-local HEADINGS = { name = "Item", have = "You have", min = "Min", max = "Max", where = "Stored in", warn = "Warn below" }
+local HEADINGS = { name = "Item", have = "You have", min = "Min", max = "Max", where = "Stored in", warn = "Warn below",
+    level = "Level", gender = "Gender", works = "Work", place = "Place" }
 local WITHOUT_VALUE = { max = "no max", warn = "off" }
 
 local function text_of(row, value)
@@ -498,7 +599,7 @@ local function color_of(row, value)
     return (row.min or row.warn) and COLORS.good or COLORS.text
 end
 
--- Without `row`, adds the headings.
+-- Without `row`, adds the headings. Returns the widget around the row.
 local function add_row(tree, list, layout, index, row, headings)
     local back = create(tree, "/Script/UMG.Border", "Stash_row_back")
     list:AddChildToVerticalBox(back):SetPadding({ Left = 6, Top = 0, Right = 6, Bottom = 1 })
@@ -525,15 +626,16 @@ local function add_row(tree, list, layout, index, row, headings)
             add_sized(tree, line, button, column.width, column.gap)
         end
     end
+    return back
 end
 
--- The name of the window with our buttons that is on the screen now, or nil.
+-- The name of the window with our strip of buttons that is on the screen now, or nil.
 function U.visible_window()
     for path, window_name in pairs(attached) do
         local window = StaticFindObject(path)
         if not game.valid(window) then
             attached[path] = nil
-        elseif window:IsVisible() then
+        elseif window:IsVisible() and not WINDOWS[window_name].search then
             return window_name
         end
     end
@@ -550,6 +652,7 @@ end
 function U.close_panel()
     for _, panel in ipairs(open_panels(true)) do panel.side:RemoveFromParent() end
     pending, panel_window, panel_paths = nil, nil, {}
+    panel_rows, filter, filter_path = {}, "", nil
 end
 
 -- Opens a panel beside the buttons. content:
@@ -557,13 +660,16 @@ end
 --   lines             each is a text { style, text } or a line of buttons { buttons }
 --   layout, rows      a name from LAYOUTS, and rows with its values. `on_row(action, index)` reports the clicks.
 --   headings          column titles that differ from HEADINGS
+--   search            true for a field that hides the rows without its text. It keeps its text when the panel is redrawn.
 function U.open_panel(window_name, content)
+    local typed_before = filter
     U.close_panel()
+    if content.search then filter = typed_before end
     panel_window = window_name
     for _, place in ipairs(open_places(window_name)) do
         close_side(place.root, DETAILS)
         close_side(place.root, SIDE)
-        local tree, list = place.tree, open_side(place, SIDE)
+        local tree, list = place.tree, open_side(window_name, place, SIDE)
         add_title(tree, list, window_name, content.title, content.buttons)
         for _, line in ipairs(content.lines) do
             if line.buttons then
@@ -572,24 +678,53 @@ function U.open_panel(window_name, content)
                 add_line(tree, list, line)
             end
         end
+        if content.search then
+            local field = create_field(tree, "Stash_filter", FILTER_HINT)
+            if filter ~= "" then field:SetText(FText(filter)) end
+            list:AddChildToVerticalBox(field):SetPadding({ Left = 6, Top = 4, Right = 6, Bottom = 6 })
+            filter_path = path_of(field)
+        end
         if content.rows then
             add_row(tree, list, content.layout, 1, nil, content.headings)
             list:AddChildToVerticalBox(create(tree, "/Script/UMG.VerticalBox", ROWS))
         end
         panel_paths[#panel_paths + 1] = path_of(place.object)
     end
-    panel_layout = content.layout
+    panel_layout, panel_rows = content.layout, content.rows or {}
     pending = content.rows and { rows = content.rows, next = 1 }
+end
+
+local function is_hidden(row) return not (row.name or ""):lower():find(filter:lower(), 1, true) end
+
+local function read_filter()
+    local field = StaticFindObject(filter_path)
+    if not game.valid(field) then
+        filter_path = nil
+        return
+    end
+    local text = field:GetText():ToString()
+    if text == filter then return end
+    filter = text
+    for _, panel in ipairs(open_panels()) do
+        for index = 1, panel.rows:GetChildrenCount() do
+            panel.rows:GetChildAt(index - 1):SetVisibility(is_hidden(panel_rows[index]) and COLLAPSED or VISIBLE)
+        end
+    end
 end
 
 local function build_rows()
     local found = open_panels()
-    local last = math.min(pending.next + LAYOUTS[panel_layout].per_tick - 1, #pending.rows)
-    for _, panel in ipairs(found) do
-        for index = pending.next, last do add_row(panel.tree, panel.rows, panel_layout, index, pending.rows[index]) end
+    local started = os.clock()
+    while #found > 0 and pending.rows[pending.next] do
+        for _, panel in ipairs(found) do
+            local row = pending.rows[pending.next]
+            local back = add_row(panel.tree, panel.rows, panel_layout, pending.next, row)
+            if filter ~= "" and is_hidden(row) then back:SetVisibility(COLLAPSED) end
+        end
+        pending.next = pending.next + 1
+        if os.clock() - started >= BUILD_S then return end
     end
-    pending.next = last + 1
-    if #found == 0 or last == #pending.rows then pending = nil end
+    pending = nil
 end
 
 -- Updates the rows in { index = row }. Returns false when the panel is closed.
@@ -612,16 +747,51 @@ function U.show_rows(rows)
 end
 
 -- handlers.command(command, window_name, arg) runs on every button click, and handlers.row(action, row) on every click
--- in a row of a panel.
+-- in a row of a panel. handlers.text(text) runs when the text in a search field changes, with nil when its window closes.
 function U.start(handlers)
-    on_command, on_row = handlers.command, handlers.row
+    on_command, on_row, on_text = handlers.command, handlers.row, handlers.text
     for window_name, window in pairs(WINDOWS) do
-        NotifyOnNewObject(window.path, function() tries[window_name] = ATTACH_TRIES end)
+        NotifyOnNewObject(window.path, function() tries[window_name] = { since = tick, done = 0 } end)
     end
+end
+
+-- The game's menus also get every key typed in a field, so Backspace would close the window. Their keys are off while the
+-- player types.
+local function watch_typing()
+    for path in pairs(text_fields) do
+        local field = StaticFindObject(path)
+        if not game.valid(field) then
+            text_fields[path] = nil
+        elseif field:HasFocusedDescendants() then
+            typing_until = tick + KEY_RELEASE_TICKS
+        end
+    end
+    local typing = tick < typing_until
+    if typing == keys_off or not game.set_menu_keys(not typing) then return end
+    keys_off = typing
+    if typing then log_once("menu keys work while typing: " .. tostring(game.menu_keys_work())) end
+end
+
+-- Reading the field each time needs no hook on the game's text events.
+local function read_field()
+    local text
+    for path, field_path in pairs(fields) do
+        local window, field = StaticFindObject(path), StaticFindObject(field_path)
+        if not (game.valid(window) and game.valid(field)) then
+            fields[path] = nil
+        elseif window:IsVisible() then
+            text = field:GetText():ToString()
+        end
+    end
+    if text == typed then return end
+    typed = text
+    on_text(text)
 end
 
 function U.tick()
     tick = tick + 1
+    if keys_off or next(text_fields) then watch_typing() end
+    if next(fields) or typed then read_field() end
     if hovered then check_hover() end
     if panel_closing then
         panel_closing = false
@@ -631,12 +801,13 @@ function U.tick()
         unshown[window_name] = nil
         show(window_name)
     end
+    if filter_path then read_filter() end
     if pending then build_rows() end
-    if tick % ATTACH_EVERY_TICKS ~= 0 then return end
-    for window_name, left in pairs(tries) do
-        tries[window_name] = left > 1 and left - 1 or nil
-        if attach(window_name, WINDOWS[window_name]) then
-            tries[window_name] = nil
+    for window_name, try in pairs(tries) do
+        if tick - try.since >= ATTACH_AT_TICKS[try.done + 1] then
+            try.done = try.done + 1
+            if try.done == #ATTACH_AT_TICKS then tries[window_name] = nil end
+            if attach(window_name, WINDOWS[window_name]) then tries[window_name] = nil end
         end
     end
 end

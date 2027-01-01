@@ -19,6 +19,9 @@ return {
     -- background is the darkness behind them, from 0 (see-through) to 1 (solid).
     buttons = { enabled = true, x = -956, y = -200, width = 136, background = 0.8 },
 
+    -- The search field in the Palbox. x and y are measured from the centre of the screen.
+    palbox = { enabled = true, x = -320, y = -498, width = 520, background = 0.95 },
+
     -- Text to put in a chest's custom name. Case does not matter.
     -- A chest with several tags counts as personal first, then input, then requester, then storage.
     storage_tag = "[S]",

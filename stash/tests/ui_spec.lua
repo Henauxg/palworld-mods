@@ -40,6 +40,15 @@ local function widget(class, own_name, extra)
         function w:SetAutoWrapText() end
     end
     if class == "Image" then w.shown = true end
+    if class == "PalEditableTextBox" then
+        local function slate() return { SpecifiedColor = {} } end
+        w.typed, w.WidgetStyle = "", { ForegroundColor = slate(), FocusedForegroundColor = slate(), TextStyle = { ColorAndOpacity = slate(), Font = {} } }
+        for _, state in ipairs({ "Normal", "Hovered", "Focused", "ReadOnly" }) do w.WidgetStyle["BackgroundImage" .. state] = { TintColor = slate() } end
+        function w:SetHintText(t) w.hint = t end
+        function w:SetText(t) w.typed = t end
+        function w:HasFocusedDescendants() return w.focused == true end
+        function w:GetText() return name(w.typed) end
+    end
     if class == "SizeBox" then function w:SetHeightOverride(v) w.height = v end end
     if class == "WBP_Menu_btn_C" then function w:IsHovered() return w.hovered == true end end
     function w:GetParent() return w.parent end
@@ -61,7 +70,7 @@ local function window(root_class, outer)
     return w, root
 end
 local function boot()
-    world, hooks, hovers, notify, event_at, clock, logs = { WBP_ItemChest_C = {}, WBP_InventoryEquipment_C = {} }, {}, {}, {}, 1, 100, {}
+    world, hooks, hovers, notify, event_at, clock, logs = { WBP_ItemChest_C = {}, WBP_InventoryEquipment_C = {}, WBP_PalStorageMenu_C = {} }, {}, {}, {}, 1, 100, {}
     objects = {}
     FName = function(s) return s end
     FText = function(s) return s end
@@ -79,14 +88,19 @@ local function boot()
         objects[w:GetFullName():match(" (.+)$")] = w
         return w
     end
-    os.clock = function() return clock end
-    package.loaded.game = { valid = function(o) return o and o:IsValid() or false end, log = function(t) logs[#logs + 1] = t end,
+    slow = 0
+    os.clock = function() clock = clock + slow return clock end
+    keys = {}
+    package.loaded.game = { menu_keys_work = function() return false end,
+        set_menu_keys = function(on) if keys.broken then return false end keys[#keys + 1] = tostring(on) return true end,
+        valid = function(o) return o and o:IsValid() or false end, log = function(t) logs[#logs + 1] = t end,
         window_container = function(w) return w.container end,
         set_icon = function(image, item) assert(item, "no item") image.icon = item end }
     package.loaded.ui = nil
     local ui, got = dofile(SCRIPTS .. "/ui.lua"), {}
     ui.start({ command = function(command, panel, arg) got[#got + 1] = panel .. ":" .. command .. (arg > 0 and arg or "") end,
-        row = function(action, row) got[#got + 1] = action .. row end })
+        row = function(action, row) got[#got + 1] = action .. row end,
+        text = function(text) got[#got + 1] = "text " .. tostring(text) end })
     local function run(n) for _ = 1, n or 6 do ui.tick() end end
     return ui, got, run
 end
@@ -125,6 +139,11 @@ local function side_list(root) return root.children[2].children[1].children[1].c
 local function side_button(root, command)
     local found
     walk(root.children[2], function(w) if w.class == BUTTON and w.own:find("_" .. command .. "_") then found = w end end)
+    return found
+end
+local function field_in(root)
+    local found
+    walk(root, function(w) if w.class == "PalEditableTextBox" then found = w end end)
     return found
 end
 local T = {}
@@ -194,11 +213,30 @@ function T.shows_coloured_lines_and_hides_when_empty()
     ui.clear("chest") run()
     assert(answer(root) == "" and back_of(root).visibility == 1)
 end
+function T.a_window_that_is_not_complete_yet_gets_its_panel_later()
+    local _, _, run = boot()
+    open("WBP_ItemChest_C", run)
+    local w, root = window()
+    local tree = w.WidgetTree
+    w.WidgetTree = nil
+    table.insert(world.WBP_ItemChest_C, w) notify.WBP_ItemChest_C() run(3)
+    assert(#root.children == 0)
+    w.WidgetTree = tree run(10)
+    assert(#root.children == 1)
+end
+function T.an_open_window_is_found_without_a_search()
+    local ui, _, run = boot()
+    local root = open("WBP_ItemChest_C", run)
+    FindAllOf = function() error("searched") end
+    ui.add("chest", "Done", "good") run()
+    assert(answer(root) == "Done")
+end
 function T.skips_templates_and_gives_up()
     local _, _, run = boot()
     local root = open("WBP_ItemChest_C", run, nil, "/Game/Pal/Template")
-    run(30)
-    assert(#root.children == 0)
+    run(60)
+    local searches = 0 FindAllOf = function() searches = searches + 1 end run(60)
+    assert(#root.children == 0 and searches == 0)
 end
 function T.unexpected_layout_is_left_alone()
     local ui, _, run = boot()
@@ -226,10 +264,10 @@ function T.keep_list_builds_rows_and_reports_clicks()
     local rows = {}
     for i = 1, 5 do rows[i] = { item = "id" .. i, name = "Item" .. i, have = i + 1, min = i, max = i } end
     rows[1].have, rows[5].max = 0, nil
-    ui.open_panel("inventory", keep_list(rows)) ui.tick()
+    slow = 0.005 ui.open_panel("inventory", keep_list(rows)) ui.tick()
     local list = side_list(root).children[4]
-    assert(ui.panel_open("inventory") and not ui.panel_open("chest") and #list.children == 2, "two items in a tick")
-    run()
+    assert(ui.panel_open("inventory") and not ui.panel_open("chest") and #list.children == 2, "only some rows when they are slow")
+    run() slow = 0
     assert(#list.children == 5)
     local function cells(i) return list.children[i].children[1].children end
     local function text(i, column) return cells(i)[column].children[1] end
@@ -244,8 +282,8 @@ function T.keep_list_builds_rows_and_reports_clicks()
     assert(read(3) == "Item3 4 4 3", read(3))
     rows[3].dropped = true ui.show_rows({ [3] = rows[3] })
     assert(read(3) == "Item3 4 - -")
-    ui.open_panel("inventory", keep_list(rows)) ui.tick()
-    assert(#root.children == 2 and ui.show_rows({ [5] = rows[5] }), "a row that is not built yet is skipped")
+    ui.open_panel("inventory", keep_list(rows))
+    assert(#root.children == 2 and ui.show_rows({ [5] = rows[5] }), "a row that is not built yet is skipped") run()
     click(side_button(root, "keep"))
     assert(got[#got] == "inventory:keep")
     click(side_button(root, "close")) run()
@@ -287,6 +325,37 @@ function T.stock_rows_show_places_and_warnings()
     assert(lines[1].children[1].children[3].children[1].color.G == 0.4 and lines[2].children[1].children[3].children[1].color.R == 1)
     rows[2].warn = 1 ui.show_rows({ [2] = rows[2] }) assert(read(lines[2]) == "Ore 5 x - 1 +")
 end
+function T.menu_keys_are_off_while_typing()
+    local ui, _, run = boot()
+    local root = open("WBP_PalStorageMenu_C", run)
+    local field = field_in(root)
+    assert(#keys == 0)
+    field.focused = true run(40) assert(table.concat(keys, " ") == "false", "asked once")
+    field.focused = false run(5) assert(#keys == 1, "the last key is still down") run(10) assert(table.concat(keys, " ") == "false true")
+    field.focused = true run() objects = {} keys.broken = true run(20) assert(keys[#keys] == "false")
+    keys.broken = false run(1) assert(keys[#keys] == "true", "tries again until the keys are back")
+    run(20) assert(#keys == 4)
+end
+function T.stock_search_hides_rows_and_survives_a_redraw()
+    local ui, got, run = boot()
+    local root = open("WBP_InventoryEquipment_C", run)
+    local function panel() return { title = "Base stock", buttons = { { command = "close" } }, lines = {}, layout = "stock", search = true,
+        rows = { { item = "a", name = "Wood", have = 5 }, { item = "b", name = "Iron Ore", have = 5 }, { item = "c", name = "Coal", have = 5 } } } end
+    local function shown()
+        local names = {}
+        for _, row in ipairs(side_list(root).children[4].children) do
+            if row.visibility ~= 1 then names[#names + 1] = row.children[1].children[2].children[1].text end
+        end
+        return table.concat(names, ",")
+    end
+    ui.open_panel("inventory", panel()) run() assert(shown() == "Wood,Iron Ore,Coal", shown())
+    field_in(root).typed = "ORE" run() assert(shown() == "Iron Ore", shown())
+    click(side_list(root).children[4].children[2].children[1].children[7].children[1].children[2]) assert(got[#got] == "warnup2", "rows keep their number")
+    ui.open_panel("inventory", panel()) run() assert(field_in(root).typed == "ORE" and shown() == "Iron Ore")
+    field_in(root).typed = "" run() assert(shown() == "Wood,Iron Ore,Coal")
+    field_in(root).typed = "coal" run() click(side_button(root, "close")) run()
+    ui.open_panel("inventory", panel()) run() assert(field_in(root).typed == "" and shown() == "Wood,Iron Ore,Coal", "closing forgets the text")
+end
 function T.tells_which_window_is_on_the_screen()
     local ui, _, run = boot()
     assert(ui.visible_window() == nil)
@@ -304,6 +373,46 @@ function T.keep_list_ignores_closed_windows()
     assert(not ui.panel_open("inventory"), "the closed window's list does not count")
     ui.open_panel("inventory", keep_list({})) run()
     assert(#new.children == 2 and #old.children == 1, "the closed window lost its list")
+end
+local PALS = { title = "Palbox search", buttons = { { command = "close" } }, lines = { { style = "text", text = "2 match" } }, layout = "pals",
+    rows = { { name = "Anubis", level = 40, gender = "Male", works = "Mining 3", place = "Box 1, slot 2" } } }
+function T.palbox_field_reports_what_is_typed_and_when_it_closes()
+    local ui, got, run = boot()
+    local root, w = open("WBP_PalStorageMenu_C", run)
+    local field = field_in(root)
+    local style = field.WidgetStyle
+    assert(style.TextStyle.Font.Size == 12 and style.ForegroundColor.SpecifiedColor.R == 1 and style.BackgroundImageNormal.TintColor.SpecifiedColor.R < 0.1)
+    assert(field and got[1] == "text " and ui.visible_window() == nil)
+    field.typed = "anu" run()
+    w.hidden = true run()
+    w.hidden = false run()
+    assert(table.concat(got, "|") == "text |text anu|text nil|text anu", table.concat(got, "|"))
+    click(buttons(root).search)
+    assert(got[#got] == "palbox:search")
+    objects = {} run()
+    assert(got[#got] == "text nil")
+end
+function T.palbox_results_open_under_the_field()
+    local ui, got, run = boot()
+    local root = open("WBP_PalStorageMenu_C", run)
+    ui.open_panel("palbox", PALS) run()
+    local place, field_place = root.children[2].slotSetPosition, root.children[1].slotSetPosition
+    assert(place.X == field_place.X and place.Y > field_place.Y and root.children[2].width == root.children[1].width)
+    local row = side_list(root).children[4].children[1].children[1].children
+    assert(row[1].children[1].text == "Anubis" and row[2].children[1].text == "40" and row[5].children[1].text == "Box 1, slot 2")
+    click(row[6].children[1].children[2])
+    assert(got[#got] == "goto1", got[#got])
+    ui.add("palbox", "Anubis: Box 1, slot 2", "good") run()
+    assert(answer(root) == "Anubis: Box 1, slot 2")
+end
+function T.palbox_search_gets_a_canvas_in_an_overlay_window()
+    local ui, _, run = boot()
+    local root = open("WBP_PalStorageMenu_C", run, "Overlay")
+    notify.WBP_PalStorageMenu_C() run()
+    assert(#root.children == 1 and root.children[1].class == "CanvasPanel" and root.children[1].visibility == 4)
+    assert(field_in(root) and #root.children[1].children == 1)
+    ui.open_panel("palbox", PALS) run()
+    assert(ui.panel_open("palbox") and #root.children[1].children == 2)
 end
 function T.a_broken_icon_leaves_the_row_usable()
     local ui, _, run = boot()

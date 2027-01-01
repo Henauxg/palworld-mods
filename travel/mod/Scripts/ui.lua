@@ -19,11 +19,13 @@ local WINDOWS = {
     },
 }
 local STAR_WIDTH = 24
-local ATTACH_TRIES, ATTACH_EVERY_TICKS, CHECK_EVERY_TICKS = 5, 3, 5
+local ATTACH_AT_TICKS = { 1, 3, 6, 15, 30 }    -- a new window can need some time before it is complete
+local CHECK_EVERY_TICKS = 10
 
 local current_base, get_list, on_pick
 local tick, version = 0, 0
-local tries = {}              -- attempts left to add the panel, by window name
+local changed = false         -- the list has to be drawn again
+local tries = {}              -- { since, done }: attempts to add the panel, by window name
 local windows = {}            -- by path: { name = window name, shown = what the list was built for }
 
 local function root_of(window)
@@ -141,26 +143,28 @@ local function check(path, state)
     render(state.name, panel, tree, not respawn and get_list(anywhere) or nil)
 end
 
--- Blueprint templates live under /Game and are skipped.
+-- Returns true when it added a panel. Blueprint templates live under /Game and are skipped.
 local function attach(name)
-    local found = false
+    local added = false
     for _, window in ipairs(FindAllOf(WINDOWS[name].class) or {}) do
         if game.valid(window) and window:GetFullName():find("/Engine/Transient", 1, true) then
             local root, tree = root_of(window)
             if root then
-                found = true
-                if not W.child_of(root, "panel") then build(name, root, tree) end
+                if not W.child_of(root, "panel") then
+                    build(name, root, tree)
+                    added = true
+                end
                 local path = W.path_of(window)
                 windows[path] = windows[path] or { name = name }
                 check(path, windows[path])
             end
         end
     end
-    return found
+    return added
 end
 
--- Draws the list again at the next check.
-function U.refresh() version = version + 1 end
+-- Draws the list again at the next tick.
+function U.refresh() version, changed = version + 1, true end
 
 -- Closes the map the way the game does after a travel request.
 function U.close_map()
@@ -177,7 +181,7 @@ function U.start(handlers)
     current_base, get_list, on_pick = handlers.current_base, handlers.list, handlers.pick
     for name, window in pairs(WINDOWS) do
         if config[name].enabled then
-            NotifyOnNewObject(window.path, function() tries[name] = ATTACH_TRIES end)
+            NotifyOnNewObject(window.path, function() tries[name] = { since = tick, done = 0 } end)
         end
     end
 end
@@ -185,13 +189,15 @@ end
 function U.tick()
     tick = tick + 1
     W.check_hover()
-    if tick % ATTACH_EVERY_TICKS == 0 then
-        for name, left in pairs(tries) do
-            tries[name] = left > 1 and left - 1 or nil
+    for name, try in pairs(tries) do
+        if tick - try.since >= ATTACH_AT_TICKS[try.done + 1] then
+            try.done = try.done + 1
+            if try.done == #ATTACH_AT_TICKS then tries[name] = nil end
             if attach(name) then tries[name] = nil end
         end
     end
-    if tick % CHECK_EVERY_TICKS == 0 then
+    if changed or tick % CHECK_EVERY_TICKS == 0 then
+        changed = false
         for path, state in pairs(windows) do check(path, state) end
     end
 end

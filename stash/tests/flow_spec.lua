@@ -89,7 +89,9 @@ local function boot(opts)
     Key = setmetatable({}, { __index = function(_, k) return k end })
     RegisterKeyBind = function(k, f) w.binds[k] = f end
     RegisterHook = function(_, f) w.chat = f end
-    LoopInGameThreadWithDelay = function(_, f) w.tick = f end
+    local loops = {}
+    LoopInGameThreadWithDelay = function(_, f) loops[#loops + 1] = f end
+    function w.tick() for _, f in ipairs(loops) do f() end end
     dofile(SCRIPTS .. "/main.lua")
     function w.run(n) for _ = 1, n or 30 do w.tick() end end
     function w.press(k) w.binds[k]() w.run() end

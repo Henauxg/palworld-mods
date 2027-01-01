@@ -3,11 +3,11 @@ local store = require("store")
 local game = require("game")
 local ui = require("ui")
 
-local TICK_MS = 100
-local REST_TICKS = 50         -- ignore clicks for a while after a travel request
-local NOTE_TICKS = 40
+local TICK_MS = 50
+local REST_TICKS = 100        -- ignore clicks for a while after a travel request
+local NOTE_TICKS = 80
 local HERE_METRES = 30        -- a place this close is where the player already is
-local CHAT_DELAY_TICKS = 3    -- the game drops an answer sent while it still handles the typed message
+local CHAT_DELAY_TICKS = 6    -- the game drops an answer sent while it still handles the typed message
 local LONGEST_BASE_NAME = 40
 
 local DATA = debug.getinfo(1, "S").source:gsub("^@", ""):gsub("[^/\\]*$", "") .. "../data/"
