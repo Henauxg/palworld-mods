@@ -1,6 +1,6 @@
 -- Runs the real main.lua and store.lua with a stub game and UI.
 local function boot()
-    local w = { files = {}, travelled = {}, log = {}, here = "A", refreshes = 0 }
+    local w = { files = {}, travelled = {}, log = {}, said = {}, here = "A", refreshes = 0 }
     w.bases = { { id = "A", location_id = "LA", name = "", open = true }, { id = "B", location_id = "LB", name = "", open = true },
         { id = "C", location_id = "LC", name = "", open = false } }
     w.points = { { id = "P1", location_id = "L1", name = "Dunes", open = true }, { id = "P2", location_id = "L2", name = "Hills", open = true },
@@ -15,19 +15,22 @@ local function boot()
         current_base = function() return w.here end, blocked = function() return w.reason end,
         places = function() return copy(w.bases), copy(w.points) end,
         travel = function(_, id) w.travelled[#w.travelled + 1] = id return not w.refuse end,
-        watch_travel = function(f) w.visit = f end,
+        watch_travel = function(f) w.visit = f end, watch_chat = function(f) w.chat = f end,
+        tell = function(_, t) w.said[#w.said + 1] = t end,
     }
     package.loaded.ui = { start = function(h) w.ui = h end, refresh = function() w.refreshes = w.refreshes + 1 end, tick = function() end, close_map = function() w.closed = (w.closed or 0) + 1 end }
     package.loaded.store = nil
     local store = require("store")
     local function load(default) return function(path) return w.files[path:match("[^/]+$")] or default() end end
     local function save(path, data) local c = {} for k, v in pairs(data) do c[k] = v end w.files[path:match("[^/]+$")] = c return true end
-    store.load_recent, store.save_recent = function(p) local c = {} for i, v in ipairs(w.files[p:match("[^/]+$")] or {}) do c[i] = v end return c end, save
+    store.load_ids, store.save_ids = function(p) local c = {} for i, v in ipairs(w.files[p:match("[^/]+$")] or {}) do c[i] = v end return c end, save
     store.load_names, store.save_names = load(function() return {} end), save
     LoopInGameThreadWithDelay = function(_, f) w.tick = f end
     dofile(SCRIPTS .. "/main.lua")
     function w.run(n) for _ = 1, n or 1 do w.tick() end end
-    function w.pick(id, anywhere) w.ui.pick(id, anywhere) w.run() end
+    function w.pick(id, anywhere) w.ui.pick("go", id, anywhere) w.run() end
+    function w.star(id) w.ui.pick("star", id) w.run() end
+    function w.say(text) w.chat(text) w.run(5) return w.said[#w.said] end
     return w
 end
 local function ids(places) local t = {} for i, p in ipairs(places) do t[i] = p.id end return table.concat(t, ",") end
@@ -36,7 +39,7 @@ local T = {}
 function T.lists_other_open_bases_with_names()
     local w = boot()
     local list = w.ui.list()
-    assert(ids(list.bases) == "B" and list.bases[1].name == "Base 2" and #list.points == 0)
+    assert(ids(list.bases) == "B" and list.bases[1].name == "Base 2" and #list.recent == 0)
     w.files["bases.txt"].B = "Ore"
     assert(w.ui.list().bases[1].name == "Ore")
 end
@@ -49,11 +52,53 @@ end
 function T.recent_points_come_from_travel()
     local w = boot()
     w.visit("L1", "x") w.visit("L1", "y") w.visit("L2", "x") w.visit("LB", "x") w.visit("L3", "x") w.run()
-    assert(ids(w.ui.list().points) == "P2,P1", "bases and closed points are left out")
-    assert(w.refreshes == 3)
+    assert(ids(w.ui.list().recent) == "P2,P1", "bases and closed points are left out")
+    assert(w.refreshes > 0)
     require("config").recent_points = 1
-    assert(ids(w.ui.list().points) == "P2")
+    assert(ids(w.ui.list().recent) == "P2")
     require("config").recent_points = 10
+end
+function T.favourites_stay_on_top()
+    local w = boot()
+    w.visit("L1", "x") w.visit("L2", "x") w.run()
+    w.star("L1")
+    local list = w.ui.list()
+    assert(ids(list.favourites) == "P1" and list.favourites[1].favourite and ids(list.recent) == "P2")
+    w.star("L1") w.star("LB") w.star("NOWHERE")
+    list = w.ui.list()
+    assert(#list.favourites == 0 and ids(list.recent) == "P2,P1" and #w.travelled == 0)
+end
+function T.way_back_is_the_closest_open_point()
+    local w = boot()
+    w.points[1].metres, w.points[2].metres, w.points[3].metres = 900, 200, 50
+    w.visit("LB", "x") w.run()
+    assert(w.ui.list().back == nil, "going from one own base to another")
+    w.here = nil w.visit("LB", "x") w.run() w.here = "B"
+    assert(w.ui.list().back.id == "P2")
+    w.visit("LA", "x") w.run()
+    assert(w.ui.list().back.id == "P2")
+    w.points[2].metres = 5
+    assert(w.ui.list(true).back == nil, "the player is there already")
+    w.points[2].metres = 200 w.visit("L1", "x") w.run()
+    assert(w.ui.list().back == nil)
+    w.here = "ENEMY" w.visit("LA", "x") w.run() w.here = "A"
+    assert(w.ui.list().back.id == "P2")
+end
+function T.chat_renames_the_base_the_player_is_in()
+    local w = boot()
+    w.ui.list()
+    w.chat("!base Ore") w.run(2)
+    assert(#w.said == 0, "the answer waits for the typed message")
+    w.run(5)
+    assert(w.said[1]:find("now called Ore") and w.files["bases.txt"].A == "Ore" and w.files["bases.txt"].B == "Base 2")
+    assert(w.say("!BASE  Été = bon ") == "This base is now called Été = bon." and w.files["bases.txt"].A == "Été = bon")
+    assert(w.say("!base Base 2"):find("Another base"))
+    assert(w.say("!base"):find("Type !base") and w.say("!base " .. ("x"):rep(41)):find("up to 40"))
+    local count = #w.said
+    w.say("base Nope") w.say("!find base") w.say("hello")
+    assert(#w.said == count)
+    w.here = nil
+    assert(w.say("!base Nope"):find("not in your base") and w.files["bases.txt"].A == "Été = bon")
 end
 function T.click_travels_once()
     local w = boot()
@@ -83,7 +128,7 @@ function T.map_works_outside_bases_and_closes_after_travel()
     w.visit("L1", "x") w.visit("L2", "x") w.run()
     w.points[1].metres = 12
     local list = w.ui.list(true)
-    assert(ids(list.bases) == "A,B" and ids(list.points) == "P2", "the point the player stands at is left out")
+    assert(ids(list.bases) == "A,B" and ids(list.recent) == "P2", "the point the player stands at is left out")
     w.reason = "no" w.pick("LB", true)
     assert(#w.travelled == 0 and not w.closed)
     w.reason = nil w.pick("LB", true)

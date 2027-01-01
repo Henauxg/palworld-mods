@@ -18,6 +18,7 @@ local function widget(class, own, outer)
     if class == "CanvasPanel" then w.AddChildToCanvas = add end
     if class == "Overlay" then w.AddChildToOverlay = add end
     if class == "ScrollBox" then w.AddChild = add end
+    if class == "HorizontalBox" then w.AddChildToHorizontalBox = add end
     if class == "Border" or class == "SizeBox" then w.SetContent = add end
     if class == "VerticalBox" then w.AddChildToVerticalBox = add function w:ClearChildren() w.children = {} end end
     if class == "SizeBox" then function w:SetWidthOverride() end function w:SetMaxDesiredHeight() end end
@@ -53,9 +54,9 @@ local function boot()
     package.loaded.widgets, package.loaded.ui = nil, nil
     local ui = require("ui")
     s.ui = ui
-    s.list = { bases = { { location_id = "1B", name = "Base 2", detail = "1 km N" } }, points = {} }
+    s.list = { bases = { { location_id = "1B", name = "Base 2", detail = "1 km N" } }, favourites = {}, recent = {} }
     ui.start({ current_base = function() return s.here end, list = function(anywhere) s.lists = s.lists + 1 return (s.here or anywhere) and s.list or nil end,
-        pick = function(id, anywhere) s.picks[#s.picks + 1] = id .. (anywhere and " map" or "") end })
+        pick = function(action, id, anywhere) s.picks[#s.picks + 1] = (action == "go" and "" or action .. " ") .. id .. (anywhere and " map" or "") end })
     function s.run(n) for _ = 1, n or 10 do ui.tick() end end
     function s.open(outer, class)
         class = class or "WBP_InventoryEquipment_C"
@@ -88,9 +89,14 @@ function T.shows_bases_and_recent_points()
     local root = s.open()
     assert(texts(root) == "Bases|Base 2|1 km N|Recent|Travel points you use on the map appear here.", texts(root))
     assert(root.children[1].visibility == 4)
-    s.list = { bases = {}, points = { { location_id = "11", name = "Dunes", detail = "2 km S" } }, note = "Careful" }
+    local dunes, hills = { location_id = "11", name = "Dunes", detail = "2 km S" }, { location_id = "12", name = "Hills", detail = "3 km S", favourite = true }
+    s.list = { bases = {}, favourites = {}, recent = { dunes }, note = "Careful" }
     s.ui.refresh() s.run()
-    assert(texts(root) == "Careful|Bases|No other base.|Recent|Dunes|2 km S", texts(root))
+    assert(texts(root) == "Careful|Bases|No other base.|Recent|Dunes|2 km S|☆", texts(root))
+    s.list = { bases = {}, favourites = { hills }, recent = {}, back = dunes } s.ui.refresh() s.run()
+    assert(texts(root) == "Go back|Dunes|2 km S|Bases|No other base.|Favourites|Hills|3 km S|★|Recent|Travel points you use on the map appear here.", texts(root))
+    hooks.Click({ get = function() return button(root, "star_12") end })
+    assert(s.picks[1] == "star 12")
 end
 function T.only_draws_when_something_changed()
     local s = boot()
@@ -109,14 +115,14 @@ function T.only_draws_when_something_changed()
 end
 function T.click_reports_the_place_once()
     local s = boot()
-    local b = button(s.open(), "1B")
+    local b = button(s.open(), "go_1B")
     local function click(w) hooks.Click({ get = function() return w end }) end
     click(b) click(b) click(widget("WBP_Menu_btn_C", "Stash_btn_chest_keep_4"))
     assert(table.concat(s.picks, ",") == "1B", table.concat(s.picks, ","))
 end
 function T.buttons_light_up_under_the_mouse()
     local s = boot()
-    local b = button(s.open(), "1B")
+    local b = button(s.open(), "go_1B")
     local back = b.parent.children[1]
     b.over = true hooks.Hover({ get = function() return b end }) s.run(1)
     assert(back.brush.G > 0.2)
@@ -137,7 +143,7 @@ function T.map_shows_the_list_at_a_travel_point_or_in_a_base()
     assert(not shown(), "opened with the map key outside a base")
     map["Can Fast Travel"] = true s.run()
     assert(shown() and texts(root):find("Base 2"))
-    local function click() clock = clock + 1 hooks.Click({ get = function() return button(root, "1B") end }) return s.picks[#s.picks] end
+    local function click() clock = clock + 1 hooks.Click({ get = function() return button(root, "go_1B") end }) return s.picks[#s.picks] end
     assert(click() == "1B map", s.picks[1])
     map["Can Fast Travel"], s.here = false, "A" s.run()
     assert(shown() and click() == "1B", "opened with the map key inside a base")

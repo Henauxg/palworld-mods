@@ -10,6 +10,11 @@ function T.remember_moves_to_the_front()
     for i = 1, 80 do S.remember(recent, "p" .. i) end
     assert(#recent == 50 and recent[1] == "p80")
 end
+function T.toggle_adds_and_removes()
+    local ids = { "a", "b" }
+    S.toggle(ids, "c") S.toggle(ids, "a")
+    assert(list(ids) == "b,c")
+end
 function T.names_skip_used_numbers_and_game_names()
     local names = { AA = "Base 1", BB = "Mine" }
     local bases = { { id = "AA", name = "" }, { id = "BB", name = "" }, { id = "CC", name = "" }, { id = "DD", name = "Ranch" }, { id = "EE", name = "" } }
@@ -21,9 +26,9 @@ function T.files_round_trip()
     S.save_names(path, { AB12 = "North = ore", CD = "Base 2" })
     local names = S.load_names(path)
     assert(names.AB12 == "North = ore" and names.CD == "Base 2")
-    S.save_recent(path, { "FTPoint1", "FTPoint2" })
-    assert(list(S.load_recent(path)) == "FTPoint1,FTPoint2")
+    S.save_ids(path, { "FTPoint1", "FTPoint2" })
+    assert(list(S.load_ids(path)) == "FTPoint1,FTPoint2")
     os.remove(path)
-    assert(#S.load_recent(path) == 0 and next(S.load_names(path)) == nil)
+    assert(#S.load_ids(path) == 0 and next(S.load_names(path)) == nil)
 end
 return T

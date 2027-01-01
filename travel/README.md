@@ -15,11 +15,13 @@ Each player who wants the list installs the mod on their own PC.
 Open the map in one of your bases, or use a travel point. The list is on the right side.
 
 - **Bases**: your guild's other bases.
+- **Go back**: shows after you travel to a base from outside your bases. It goes to the open travel point closest to where you were, and disappears once you use a travel point.
+- **Favourites**: travel points you marked with the star beside their name. Click the star again to remove one.
 - **Recent**: the last travel points you used, from the map or from this list. It starts empty.
 
 The mod refuses to travel while you ride, fight, are down, or are in a dungeon.
 
-To rename a base in the list, edit `data\bases.txt` in the installed mod's folder.
+To rename the base you are in, type `!base Ore mine` in chat. If nothing happens on a PC that joined the host, edit `data\bases.txt` in the installed mod's folder instead. Names are only kept on your own PC.
 
 To also show the list in the inventory, set `enabled = true` under `inventory` in the config.
 

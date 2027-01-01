@@ -1,4 +1,4 @@
--- The recent travel points and the base names, kept in small text files.
+-- Lists of travel points and the base names, kept in small text files.
 local S = {}
 
 local LONGEST_HISTORY = 50
@@ -33,8 +33,16 @@ function S.remember(recent, id)
     return true
 end
 
-S.load_recent = read_lines
-S.save_recent = write_lines
+-- Adds `id` at the end, or removes it when it is there.
+function S.toggle(ids, id)
+    for i, other in ipairs(ids) do
+        if other == id then return table.remove(ids, i) end
+    end
+    ids[#ids + 1] = id
+end
+
+S.load_ids = read_lines
+S.save_ids = write_lines
 
 -- Base names by base id.
 function S.load_names(path)

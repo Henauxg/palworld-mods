@@ -18,6 +18,7 @@ local WINDOWS = {
         is_respawn = function(window) return window["For Respawn"] == true end,
     },
 }
+local STAR_WIDTH = 24
 local ATTACH_TRIES, ATTACH_EVERY_TICKS, CHECK_EVERY_TICKS = 5, 3, 5
 
 local current_base, get_list, on_pick
@@ -32,13 +33,13 @@ local function root_of(window)
 end
 
 local function on_click(id)
-    local name, location_id = id:match("^(%a+)_(%x+)$")
+    local name, action, location_id = id:match("^(%a+)_(%a+)_(%x+)$")
     if not name then return end
     local anywhere = false
     for _, state in pairs(windows) do
         if state.name == name and state.shown and state.anywhere then anywhere = true end
     end
-    on_pick(location_id, anywhere)
+    on_pick(action, location_id, anywhere)
 end
 
 local function build(name, root, tree)
@@ -62,34 +63,51 @@ end
 
 local function add_buttons(name, tree, column, places)
     for _, place in ipairs(places) do
-        W.add(column, W.button(tree, name .. "_" .. place.location_id, place.name, place.detail), 0, 0, 0, 4)
+        W.add(column, W.button(tree, name .. "_go_" .. place.location_id, place.name, place.detail), 0, 0, 0, 4)
+    end
+end
+
+-- Like add_buttons, with a star beside each place that makes it a favourite.
+local function add_starred(name, tree, column, places)
+    for _, place in ipairs(places) do
+        local go = W.button(tree, name .. "_go_" .. place.location_id, place.name, place.detail)
+        local star = W.button(tree, name .. "_star_" .. place.location_id, place.favourite and "★" or "☆")
+        W.add(column, W.row(tree, go, star, STAR_WIDTH), 0, 0, 0, 4)
     end
 end
 
 local function add_note(tree, column, text, color) W.add(column, W.text(tree, text, 9, color), 5, 0, 2, 6) end
 
--- list: { bases, points, note }, or nil to hide the panel.
+-- list: { bases, favourites, recent, back, note }, or nil to hide the panel. `back` is a single place.
 local function render(name, panel, tree, list)
     panel:SetVisibility(list and W.SHOWN or W.HIDDEN)
     if not list then return end
     local column = panel:GetChildAt(0):GetChildAt(0)
     column:ClearChildren()
     if list.note then add_note(tree, column, list.note, W.COLORS.problem) end
-    W.add(column, W.heading(tree, "Bases"), 0, 0, 0, 4)
+    if list.back then
+        W.add(column, W.heading(tree, "Go back"), 0, 0, 0, 4)
+        add_buttons(name, tree, column, { list.back })
+    end
+    W.add(column, W.heading(tree, "Bases"), 0, list.back and 6 or 0, 0, 4)
     add_buttons(name, tree, column, list.bases)
     if #list.bases == 0 then add_note(tree, column, "No other base.", W.COLORS.dim) end
-    W.add(column, W.heading(tree, "Recent"), 0, 6, 0, 4)
-    if #list.points == 0 then
-        return add_note(tree, column, "Travel points you use on the map appear here.", W.COLORS.dim)
-    end
-    local box = W.create(tree, "SizeBox", "recent")
+    local box = W.create(tree, "SizeBox", "points")
     W.add(column, box, 0, 0, 0, 0)
-    box:SetMaxDesiredHeight(config.recent_height)
+    box:SetMaxDesiredHeight(config.points_height)
     local scroll = W.create(tree, "ScrollBox", "scroll")
     box:SetContent(scroll)
     local rows = W.create(tree, "VerticalBox", "rows")
     scroll:AddChild(rows)
-    add_buttons(name, tree, rows, list.points)
+    if #list.favourites > 0 then
+        W.add(rows, W.heading(tree, "Favourites"), 0, 6, 0, 4)
+        add_starred(name, tree, rows, list.favourites)
+    end
+    W.add(rows, W.heading(tree, "Recent"), 0, 6, 0, 4)
+    add_starred(name, tree, rows, list.recent)
+    if #list.recent == 0 then
+        add_note(tree, rows, "Travel points you use on the map appear here.", W.COLORS.dim)
+    end
 end
 
 local function check(path, state)
@@ -145,7 +163,8 @@ function U.close_map()
 end
 
 -- handlers.current_base() returns an id or nil, and runs often. handlers.list(anywhere) returns what to draw.
--- handlers.pick(location_id, anywhere) runs on a click. `anywhere` means the player doesn't have to be in a base.
+-- handlers.pick(action, location_id, anywhere) runs on a click. The action is "go" or "star".
+-- `anywhere` means the player doesn't have to be in a base.
 function U.start(handlers)
     current_base, get_list, on_pick = handlers.current_base, handlers.list, handlers.pick
     for name, window in pairs(WINDOWS) do

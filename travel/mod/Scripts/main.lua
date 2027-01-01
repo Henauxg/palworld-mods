@@ -7,18 +7,27 @@ local TICK_MS = 100
 local REST_TICKS = 50         -- ignore clicks for a while after a travel request
 local NOTE_TICKS = 40
 local HERE_METRES = 30        -- a place this close is where the player already is
+local CHAT_DELAY_TICKS = 3    -- the game drops an answer sent while it still handles the typed message
+local LONGEST_BASE_NAME = 40
 
 local DATA = debug.getinfo(1, "S").source:gsub("^@", ""):gsub("[^/\\]*$", "") .. "../data/"
 local NAMES = DATA .. "bases.txt"
 
 local tick = 0
-local picked                  -- { location_id, anywhere } of the clicked button
+local picked                  -- { action, location_id, anywhere } of the clicked button
+local new_name                -- { text, due }: the base name typed in chat
 local visited = {}            -- location ids from the travel hooks, handled on the next tick
 local resting_until = 0
 local note, note_until
 local reported = false
 
-local function recent_path(player) return DATA .. "recent_" .. player.key .. ".txt" end
+-- Each player has three lists of travel point ids: "recent", "favourites", and "back" with one id at most.
+local function load_points(player, list) return store.load_ids(DATA .. list .. "_" .. player.key .. ".txt") end
+
+local function save_points(player, list, ids)
+    local ok, problem = store.save_ids(DATA .. list .. "_" .. player.key .. ".txt", ids)
+    if not ok then game.log("could not save the " .. list .. " points: " .. tostring(problem)) end
+end
 
 local function report(bases, points)
     if reported or not config.debug then return end
@@ -78,17 +87,29 @@ end
 local function list(anywhere)
     local player, bases, points, here = read(anywhere)
     if not player then return nil end
-    local shown = { bases = {}, points = {}, note = note }
+    local shown = { bases = {}, favourites = {}, recent = {}, note = note }
     for _, base in ipairs(bases) do
         if base.open and base.id ~= here then shown.bases[#shown.bases + 1] = base end
     end
     table.sort(shown.bases, function(a, b) return a.name < b.name end)
-    local by_id = {}
-    for _, point in ipairs(points) do by_id[point.id] = point end
-    for _, id in ipairs(store.load_recent(recent_path(player))) do
-        local point = by_id[id]
-        if point and point.open and point.metres > HERE_METRES and #shown.points < config.recent_points then shown.points[#shown.points + 1] = point end
+    local reachable = {}
+    for _, point in ipairs(points) do
+        if point.open and point.metres > HERE_METRES then reachable[point.id] = point end
     end
+    for _, id in ipairs(load_points(player, "favourites")) do
+        local point = reachable[id]
+        if point then
+            point.favourite = true
+            shown.favourites[#shown.favourites + 1] = point
+        end
+    end
+    for _, id in ipairs(load_points(player, "recent")) do
+        local point = reachable[id]
+        if point and not point.favourite and #shown.recent < config.recent_points then
+            shown.recent[#shown.recent + 1] = point
+        end
+    end
+    shown.back = reachable[load_points(player, "back")[1]]
     return shown
 end
 
@@ -108,19 +129,68 @@ local function travel(location_id, anywhere)
     game.log("travelling to " .. target.name .. " (" .. target.id .. ")")
 end
 
-local function remember(location_id)
+local function point_at(points, location_id)
+    for _, point in ipairs(points) do if point.location_id == location_id then return point end end
+end
+
+local function toggle_favourite(location_id)
     local player = game.player()
     if not player then return end
     local _, points = game.places(player)
+    local point = point_at(points, location_id)
+    if not point then return end
+    local favourites = load_points(player, "favourites")
+    store.toggle(favourites, point.id)
+    save_points(player, "favourites", favourites)
+    ui.refresh()
+end
+
+-- The way back is the open travel point closest to where the player leaves for one of their bases.
+local function remember_way_back(player, bases, points)
+    if is_own(bases, game.current_base(player)) then return end
+    local closest
     for _, point in ipairs(points) do
-        if point.location_id == location_id then
-            local recent = store.load_recent(recent_path(player))
-            if not store.remember(recent, point.id) then return end
-            local ok, problem = store.save_recent(recent_path(player), recent)
-            if not ok then game.log("could not save the recent points: " .. tostring(problem)) end
-            return ui.refresh()
-        end
+        if point.open and (not closest or point.metres < closest.metres) then closest = point end
     end
+    if closest then save_points(player, "back", { closest.id }) end
+end
+
+local function remember(location_id)
+    local player = game.player()
+    if not player then return end
+    local bases, points = game.places(player)
+    local point = point_at(points, location_id)
+    if not point then return remember_way_back(player, bases, points) end
+    save_points(player, "back", {})
+    local recent = load_points(player, "recent")
+    if store.remember(recent, point.id) then save_points(player, "recent", recent) end
+    ui.refresh()
+end
+
+local function rename_base(name)
+    local player, bases, _, here = read(false)
+    if not player then
+        player = game.player()
+        return player and game.tell(player, "You are not in your base.")
+    end
+    name = name:gsub("%c", " "):match("^%s*(.-)%s*$")
+    if name == "" or not utf8.len(name) or utf8.len(name) > LONGEST_BASE_NAME then
+        return game.tell(player, "Type " .. config.chat_prefix .. "base and a name of up to " .. LONGEST_BASE_NAME .. " letters.")
+    end
+    for _, base in ipairs(bases) do
+        if base.id ~= here and base.name == name then return game.tell(player, "Another base has that name.") end
+    end
+    local names = store.load_names(NAMES)
+    names[here] = name
+    local ok, problem = store.save_names(NAMES, names)
+    game.tell(player, ok and "This base is now called " .. name .. "." or "Could not save the name: " .. tostring(problem))
+    ui.refresh()
+end
+
+local function on_chat(text)
+    if text:sub(1, #config.chat_prefix) ~= config.chat_prefix then return end
+    local command, name = text:sub(#config.chat_prefix + 1):match("^%s*(%a+)%s*(.-)%s*$")
+    if command and command:lower() == "base" then new_name = { text = name, due = tick + CHAT_DELAY_TICKS } end
 end
 
 local function guarded(what, run, ...)
@@ -137,7 +207,16 @@ local function on_tick()
     if picked then
         local pick = picked
         picked = nil
-        guarded("travel", travel, pick.location_id, pick.anywhere)
+        if pick.action == "star" then
+            guarded("favourites", toggle_favourite, pick.location_id)
+        else
+            guarded("travel", travel, pick.location_id, pick.anywhere)
+        end
+    end
+    if new_name and tick >= new_name.due then
+        local name = new_name.text
+        new_name = nil
+        guarded("renaming the base", rename_base, name)
     end
     while visited[1] do guarded("history", remember, table.remove(visited, 1)) end
     guarded("list", ui.tick)
@@ -148,8 +227,9 @@ game.watch_travel(function(location_id, source)
     visited[#visited + 1] = location_id
 end)
 
-ui.start({ current_base = current_base, list = list, pick = function(location_id, anywhere)
-    picked = { location_id = location_id, anywhere = anywhere }
+game.watch_chat(on_chat)
+ui.start({ current_base = current_base, list = list, pick = function(action, location_id, anywhere)
+    picked = { action = action, location_id = location_id, anywhere = anywhere }
 end })
 LoopInGameThreadWithDelay(TICK_MS, on_tick)
 game.log("loaded")

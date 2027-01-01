@@ -158,6 +158,23 @@ function G.travel(player, location_id)
     return true
 end
 
+-- Calls `heard(text)` for every chat message the player on this PC sends.
+function G.watch_chat(heard)
+    RegisterHook("/Script/Pal.PalPlayerController:EnterChat_Receive", function(self, message)
+        local ok, problem = pcall(function()
+            if unwrap(self):IsLocalPlayerController() then heard(unwrap(message):ToString()) end
+        end)
+        if not ok then G.log("could not read a chat message: " .. tostring(problem)) end
+    end)
+end
+
+-- Answers the player in chat. Only the host's PC can.
+function G.tell(player, text)
+    G.log(text)
+    if not player.controller:HasAuthority() then return end
+    library("PalUtility"):SendSystemToPlayerChat(player.character, "[Travel] " .. text, { player.uid })
+end
+
 -- Calls `visit(location_id)` whenever the player on this PC travels to a travel point, from the map or from this mod.
 function G.watch_travel(visit)
     local function hook(path, read)

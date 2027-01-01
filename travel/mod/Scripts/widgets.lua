@@ -13,6 +13,7 @@ local CLICK, HOVER = BUTTON_CLASS .. ":AnmEvent_Click", BUTTON_CLASS .. ":AnmEve
 local GAME_TEXT = "BP_PalTextBlock_C"
 local DOUBLE_EVENT_S = 0.3    -- the game can report one click twice
 local FILL = 0
+local FILL_SIZE = 1           -- ESlateSizeRule::Fill
 local DARK, LIT = { R = 0.02, G = 0.05, B = 0.07, A = 0.85 }, { R = 0.03, G = 0.3, B = 0.55, A = 0.95 }
 
 W.HIDDEN, W.NO_MOUSE, W.SHOWN = 1, 3, 4
@@ -113,7 +114,7 @@ local function add_layer(overlay, widget, sides, ends)
     slot:SetPadding(padding(sides, ends, sides, ends))
 end
 
--- A button with a name and a dim line under it. `id` comes back in the click handler.
+-- A button with a name and, with `detail`, a dim line under it. `id` comes back in the click handler.
 -- The game's button is almost transparent and only catches the mouse. The look comes from the layers around it.
 function W.button(tree, id, text, detail)
     local cell = W.create(tree, "Overlay", "cell")
@@ -126,10 +127,21 @@ function W.button(tree, id, text, detail)
     button:SetRenderOpacity(0.02)
     local lines = W.create(tree, "VerticalBox", "lines")
     W.add(lines, W.text(tree, text, 10, W.COLORS.text), 0, 0, 0, 0)
-    W.add(lines, W.text(tree, detail, 8, W.COLORS.dim), 0, 0, 0, 0)
+    if detail then W.add(lines, W.text(tree, detail, 8, W.COLORS.dim), 0, 0, 0, 0) end
     add_layer(cell, lines, 7, 4)
     lines:SetVisibility(W.NO_MOUSE)
     return cell
+end
+
+-- Two widgets side by side. The second gets a fixed width.
+function W.row(tree, wide, narrow, width)
+    local line = W.create(tree, "HorizontalBox", "row")
+    line:AddChildToHorizontalBox(wide):SetSize({ Value = 1, SizeRule = FILL_SIZE })
+    local box = W.create(tree, "SizeBox", "narrow")
+    box:SetWidthOverride(width)
+    box:SetContent(narrow)
+    line:AddChildToHorizontalBox(box):SetPadding(padding(3, 0, 0, 0))
+    return line
 end
 
 function W.heading(tree, text)

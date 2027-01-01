@@ -75,6 +75,17 @@ function T.blocked_states()
     controller.IsRiding = function() return true end
     assert(G.blocked(p):find("Pal")) controller.IsRiding = function() return false end
 end
+function T.chat_from_this_pc_is_heard_and_answered_by_the_host()
+    local heard, said = {}, {}
+    G.watch_chat(function(text) heard[#heard + 1] = text end)
+    hooks.EnterChat_Receive(controller, name("!base Ore"))
+    hooks.EnterChat_Receive({ IsLocalPlayerController = function() return false end }, name("!base No"))
+    assert(#heard == 1 and heard[1] == "!base Ore")
+    libraries.PalUtility.SendSystemToPlayerChat = function(_, _, text, to) said[#said + 1] = text .. to[1].A end
+    controller.HasAuthority = function() return true end G.tell(G.player(), "Hi")
+    controller.HasAuthority = function() return false end G.tell(G.player(), "Hi")
+    assert(#said == 1 and said[1] == "[Travel] Hi5")
+end
 function T.hooks_report_the_destination()
     local seen = {}
     G.watch_travel(function(location_id, source) seen[#seen + 1] = source .. location_id end)
