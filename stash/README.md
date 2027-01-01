@@ -45,7 +45,7 @@ Refill tops an item up to its minimum. Deposit stores what is above its maximum.
 
 "Keep list" opens a panel with each item's icon, what you carry, and its minimum and maximum. The amount you carry is orange when there is too little, yellow when there is too much, and green when it is fine. The panel saves one second after the last click, and each click goes to the next round number. "Add what I carry" adds new items. Click "Keep list" again or Close to close the panel.
 
-The buttons at the top of the panel switch between keep lists. Every action uses the list you chose last. The extra lists are named in `keep_lists` in the config.
+The buttons at the top of the panel switch between keep lists. Every action uses the list you chose last. The extra lists are named in `keep_lists` in `data\config.lua`.
 
 "Base stock" opens a panel with everything in the base's `[S]` chests: the total, the chests that hold it, and an amount to warn below. The host gets one message when an item drops below its amount, and another only after it recovered. The mod checks once a minute, for every base.
 
@@ -57,13 +57,13 @@ The buttons at the top of the panel switch between keep lists. Every action uses
 
 Chat commands work for players who don't have the mod. Each player has their own keep list.
 
-Answers start with the player's name and the action. A button puts the details in the window and one line in chat. Only that player sees them. Set `announce = true` in the config to also give the other players one short line when someone deposits, refills or saves a list. Chat lines have a single colour, so the coloured version is in the window, under the buttons.
+Answers start with the player's name and the action. A button puts the details in the window and one line in chat. Only that player sees them. Set `announce = true` in `data\config.lua` to also give the other players one short line when someone deposits, refills or saves a list. Chat lines have a single colour, so the coloured version is in the window, under the buttons.
 
-The inventory and chest windows have buttons for these actions, with their keys. Long answers open beside the buttons. Click Close to close them. "Replace with what it holds" needs a second click within 5 seconds. Set `enabled = false` under `buttons` in the config to remove them.
+The inventory and chest windows have buttons for these actions, with their keys. Long answers open beside the buttons. Click Close to close them. "Replace with what it holds" needs a second click within 5 seconds. Set `enabled = false` under `buttons` in `data\config.lua` to remove them.
 
 A player who joins the host can install the mod too, and then gets the same buttons and panels. The host's mod does the work and keeps all the lists. The two mods talk directly, without chat.
 
-Both need the same version, shown in the log as "loaded 1.1.0". When the versions differ, both players get a chat message when one joins.
+Both need the same version, shown in the log as "loaded 1.2.0". When the versions differ, both players get a chat message when one joins. The player with the older version is also asked to update, the next time they open a chest or their inventory. "Update" opens a window that downloads that version from this repository's GitHub releases and installs both mods. Nothing is downloaded without that click. Lists and settings stay.
 
 When the versions differ, or the host's mod doesn't answer in the first minute, the buttons send chat commands instead. Base stock then answers in chat, Chest setup has no `[R]` list, and that PC keeps its own copy of the keep lists. The log says "the host's mod answers without chat" when the direct way works. The host's own log says it too, because the host checks it with itself.
 
@@ -80,7 +80,16 @@ Deposit, refill and keep lists ignore gold. Set `ignore_gold = false` to include
 
 Keep lists, request lists and stock amounts are text files in the installed mod's `data` folder. Edits apply on the next key press.
 
-Keys, tags, button position, chest sizes and `ignore_gold` are in `mod/Scripts/config.lua`. Chest sizes only apply to chests built with the mod running.
+All settings are listed in `mod/Scripts/defaults.lua`. To change some, create `data\config.lua` in the installed mod's folder with only those settings. Updates never touch that file. For example:
+
+```lua
+return {
+    keys = { restock = "F3" },
+    keep_lists = { "Exploring", "Raid" },
+}
+```
+
+ Chest sizes only apply to chests built with the mod running.
 
 ## Test
 

@@ -23,9 +23,9 @@ The mod refuses to travel while you ride, fight, are down, or are in a dungeon.
 
 To rename the base you are in, type `!base Ore mine` in chat. You can also edit `data\bases.txt` in the installed mod's folder. Names are only kept on your own PC.
 
-To also show the list in the inventory, set `enabled = true` under `inventory` in the config.
+To also show the list in the inventory, set `enabled = true` under `inventory` in `data\config.lua`.
 
-The position, size and number of recent points are in `mod/Scripts/config.lua`.
+All settings are listed in `mod/Scripts/defaults.lua`. To change some, create `data\config.lua` in the installed mod's folder with only those settings, for example `return { recent_points = 20 }`. Updates never touch that file.
 
 ## Test
 

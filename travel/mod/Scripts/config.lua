@@ -1,20 +1,25 @@
-return {
-    -- How many recently used travel points the list shows.
-    recent_points = 10,
+-- The settings from defaults.lua, changed by the player's own data\config.lua when it exists.
+-- Updates replace everything in this folder, and leave the data folder alone.
+local OWN = debug.getinfo(1, "S").source:gsub("^@", ""):gsub("[^/\\]*$", "") .. "../data/config.lua"
 
-    -- Where the list shows. x and y are measured from the centre of the screen.
-    map = { enabled = true, x = 808, y = -380, width = 146 },
-    inventory = { enabled = false, x = 824, y = -380, width = 132 },
+-- Lists are replaced. Groups of named settings are merged.
+local function merge(settings, own)
+    for name, value in pairs(own) do
+        local old = settings[name]
+        if type(value) == "table" and type(old) == "table" and #old == 0 and #value == 0 then
+            merge(old, value)
+        else
+            settings[name] = value
+        end
+    end
+    return settings
+end
 
-    -- Height of the favourites and recent points before they scroll.
-    points_height = 400,
-
-    -- What to type in chat before "base" to rename the base you are in.
-    chat_prefix = "!",
-
-    -- Darkness behind the list, from 0 (see-through) to 1 (solid).
-    background = 0.8,
-
-    -- Writes bases, travel points and travel requests to UE4SS.log.
-    debug = true,
-}
+local defaults = require("defaults")
+local file = io.open(OWN, "r")
+if not file then return defaults end
+file:close()
+local ok, own = pcall(dofile, OWN)
+if ok and type(own) == "table" then return merge(defaults, own) end
+print("[Travel] data\\config.lua has a mistake, so the normal settings are used: " .. tostring(own) .. "\n")
+return defaults

@@ -76,6 +76,7 @@ local details_open = {}       -- by window name
 local panel_window            -- name of the window the side panel was opened in
 local panel_paths = {}        -- paths of the windows that have it
 local panel_layout
+local attached = {}           -- window names by path, for the windows that have the buttons
 local panel_closing = false
 local pending                 -- { rows, next }: rows still to build
 local hovered                 -- path of the lit button
@@ -343,6 +344,7 @@ local function attach(window_name, window)
             hook_buttons()
             build(window_name, window, place.root, place.tree)
         end
+        attached[path_of(place.object)] = window_name
     end
     return #found > 0
 end
@@ -521,6 +523,18 @@ local function add_row(tree, list, layout, index, row, headings)
         else
             local button = row and create_button(tree, "Stash_row_" .. column.button .. "_" .. index, column.label, 2, 5)
             add_sized(tree, line, button, column.width, column.gap)
+        end
+    end
+end
+
+-- The name of the window with our buttons that is on the screen now, or nil.
+function U.visible_window()
+    for path, window_name in pairs(attached) do
+        local window = StaticFindObject(path)
+        if not game.valid(window) then
+            attached[path] = nil
+        elseif window:IsVisible() then
+            return window_name
         end
     end
 end

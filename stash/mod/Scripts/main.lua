@@ -7,6 +7,7 @@ local labels = require("labels")
 local stock = require("stock")
 local wire = require("wire")
 local VERSION = require("version")
+local update = require("update")
 
 local TICK_MS = 100
 local MOVES_PER_TICK = 8
@@ -25,6 +26,7 @@ local COUNT_TICKS = 10        -- how often an open panel counts again
 local STOCK_TICKS = math.max(1, config.low_stock_seconds) * 1000 // TICK_MS
 local MOST_FOUND = 10
 local HELLO_TICKS, HELLO_TRIES = 50, 10
+local OFFER_TICKS = 5
 local UNTIL_THEN = "Until then, buttons use chat."
 local SAME_VERSION = "Install the same version on both PCs. " .. UNTIL_THEN
 local LONGEST_BUTTON = 28
@@ -48,6 +50,7 @@ local side                    -- the open side panel, see show_panel
 local views = {}              -- the panel each player on another PC has from this host, by player key: { kind, window, path }
 local inbox = {}              -- { controller, message, from_host } from the other PC, handled on the next tick
 local hello = { tries = 0 }   -- { controller, tries, answered, problem }: whether the host's mod answers without chat
+local offer                   -- { version, shown }: a newer version the other PC has
 local told_version = {}       -- by player key: the other version they were told about
 local warned = {}             -- what was low in each base at the last check, as { item = count }
 local last_extra = {}         -- what each requester chest had too much of in the last sweep, as text
@@ -382,7 +385,7 @@ function commands.help(player)
     for i, entry in ipairs(KEYS) do keys[i] = config.keys[entry[1]] .. " " .. labels[entry[2]] end
     for command in pairs(commands) do typed[#typed + 1] = config.chat_prefix .. command end
     table.sort(typed)
-    report(player, { style = "title", summary = "change them in config.lua", block = true, quiet = true, sections = {
+    report(player, { style = "title", summary = "change them in data\\config.lua", block = true, quiet = true, sections = {
         { style = "ok", text = "Keys", items = keys }, { style = "ok", text = "Chat", items = typed } } })
 end
 
@@ -1107,7 +1110,10 @@ local function ask_host(player, request)
         name = request.name, container = container }))
 end
 
+local install_offer
+
 local function handle(request)
+    if request.command == "install" and not request.client then return install_offer(request.panel) end
     local controller, command = request.controller or game.local_controller(), request.command
     if not game.valid(controller) then return end
     local player = game.player(controller)
@@ -1152,6 +1158,35 @@ end
 
 local function text_or_nil(value) return type(value) == "string" and value or nil end
 
+local function offer_update(version)
+    if update.is_newer(version, VERSION) and not (offer and not update.is_newer(version, offer.version)) then
+        offer = { version = version }
+    end
+end
+
+-- Asks once, the first time the player opens a window with our buttons.
+local function show_offer()
+    local window = ui.visible_window()
+    if not window then return end
+    offer.shown = true
+    save_edits()
+    side = nil
+    ui.open_panel(window, { title = "Update to " .. offer.version .. "?",
+        buttons = { { command = "install" }, { command = "close", text = "Not now" } }, lines = {
+            { style = "text", text = "The player you are with has version " .. offer.version .. " of the mods, and you have " .. VERSION .. "." },
+            { style = "text", text = "Update downloads it from github.com/Henauxg/palworld-mods in a separate window. "
+                .. "Your lists and settings stay. Restart Palworld afterwards." } } })
+end
+
+function install_offer(window)
+    ui.close_panel()
+    if not offer then return end
+    local ok, problem = update.start(DATA .. "../update.ps1", offer.version)
+    game.log("update to " .. offer.version .. ": " .. (ok and "started" or tostring(problem)))
+    ui.add(window, ok and "The update runs in its own window. Restart Palworld when it is done."
+        or "Could not start the update: " .. tostring(problem), ok and "good" or "problem")
+end
+
 -- Answers a player's mod, and tells both players when the versions differ.
 local function greet(controller, version)
     local player = game.player(controller)
@@ -1159,6 +1194,7 @@ local function greet(controller, version)
     game.send_to_player(controller, wire.encode({ type = "hello", version = VERSION }))
     if version == VERSION or told_version[player.key] == (version or "") then return end
     told_version[player.key] = version or ""
+    offer_update(version)
     local theirs = version or "an older version"
     game.tell(player, "You have Stash " .. theirs .. " and the host has " .. VERSION .. ". " .. SAME_VERSION)
     local host = game.player(game.local_controller())
@@ -1190,6 +1226,7 @@ local function show_from_host(controller, message)
         if message.version ~= VERSION then
             hello.problem = "The host has Stash " .. (text_or_nil(message.version) or "an older version") .. " and you have "
                 .. VERSION .. ". " .. SAME_VERSION
+            offer_update(text_or_nil(message.version))
             return game.log(hello.problem)
         end
         if not hello.answered then game.log("the host's mod answers without chat") end
@@ -1267,6 +1304,10 @@ local function on_tick()
             hello.problem = "Could not reach the host's Stash. " .. UNTIL_THEN
             game.log("could not reach the host's mod: " .. tostring(problem))
         end
+    end
+    if offer and not offer.shown and tick % OFFER_TICKS == 0 then
+        local ok, problem = pcall(show_offer)
+        if not ok then game.log("could not ask about the update: " .. tostring(problem)) end
     end
     while requests[1] and tick >= (requests[1].due or 0) do handle(table.remove(requests, 1)) end
     if side and next(side.changed) and tick >= side.due then save_edits() end

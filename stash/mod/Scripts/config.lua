@@ -1,50 +1,25 @@
-return {
-    -- Key names come from the UE4SS Key table.
-    keys = {
-        restock = "F4",
-        deposit = "F6",
-        refill = "F7",
-        save_keep = "F8",
-        check = "F9",
-        list = "F10",
-        request = "F5",
-    },
+-- The settings from defaults.lua, changed by the player's own data\config.lua when it exists.
+-- Updates replace everything in this folder, and leave the data folder alone.
+local OWN = debug.getinfo(1, "S").source:gsub("^@", ""):gsub("[^/\\]*$", "") .. "../data/config.lua"
 
-    chat_prefix = "!",
+-- Lists are replaced. Groups of named settings are merged.
+local function merge(settings, own)
+    for name, value in pairs(own) do
+        local old = settings[name]
+        if type(value) == "table" and type(old) == "table" and #old == 0 and #value == 0 then
+            merge(old, value)
+        else
+            settings[name] = value
+        end
+    end
+    return settings
+end
 
-    -- Tells the other players in one line who stored, took or saved what.
-    announce = false,
-
-    -- Buttons in the chest and inventory windows. x and y are measured from the centre of the screen.
-    -- background is the darkness behind them, from 0 (see-through) to 1 (solid).
-    buttons = { enabled = true, x = -956, y = -200, width = 136, background = 0.8 },
-
-    -- Text to put in a chest's custom name. Case does not matter.
-    -- A chest with several tags counts as personal first, then input, then requester, then storage.
-    storage_tag = "[S]",
-    input_tag = "[IN]",
-    requester_tag = "[R]",
-    personal_tag = "[P]",     -- also needs the player's name, like "[P] Alex"
-
-    -- true: deposit, refill and keep lists leave your gold alone. The gold buttons still move it.
-    ignore_gold = true,
-
-    -- Extra keep lists, next to the default one. Use letters, digits and spaces: the name becomes a file name.
-    keep_lists = { "Exploring", "Boss fight", "Building" },
-
-    -- How often the base stock is compared with the amounts to warn about.
-    low_stock_seconds = 60,
-
-    -- How often input chests are emptied and requester chests are filled.
-    automation = true,
-    automation_seconds = 10,
-
-    -- Slots for newly built chests. Vanilla: 10, 24, 40, 54.
-    bigger_chests = true,
-    chest_slots = {
-        ItemChest = 30,
-        ItemChest_02 = 72,
-        ItemChest_03 = 120,
-        ItemChest_04 = 162,
-    },
-}
+local defaults = require("defaults")
+local file = io.open(OWN, "r")
+if not file then return defaults end
+file:close()
+local ok, own = pcall(dofile, OWN)
+if ok and type(own) == "table" then return merge(defaults, own) end
+print("[Stash] data\\config.lua has a mistake, so the normal settings are used: " .. tostring(own) .. "\n")
+return defaults

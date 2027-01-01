@@ -31,6 +31,6 @@ if (Test-Path $saves) {
 
 $target = "$(@($mods)[0])\Stash"
 New-Item -ItemType Directory -Force "$target\Scripts", "$target\data" | Out-Null
-Copy-Item "$root\mod\enabled.txt" $target -Force
+Copy-Item "$root\mod\*" $target -Exclude "Scripts" -Force
 Copy-Item "$root\mod\Scripts\*.lua" "$target\Scripts" -Force
 Write-Host "Mod copied to $target"

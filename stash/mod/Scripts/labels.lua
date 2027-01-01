@@ -25,5 +25,6 @@ return {
     list = "Show list",
     check = "Check",
     help = "Help",
+    install = "Update",
     close = "Close",
 }

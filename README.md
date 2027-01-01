@@ -7,13 +7,13 @@ Two Palworld mods (UE4SS Lua). Each folder has its own README, installer and tes
 
 `install.cmd` installs both. Close Palworld first.
 
-## Send the mods to another player
+## Release a new version
 
-Run this in the repository after committing, then send `dist\PalworldMods.zip`:
+1. Raise the number in `stash/mod/Scripts/version.lua`, and commit.
+2. Run `powershell -ExecutionPolicy Bypass -File tools\release.ps1 -Publish`. Without `-Publish` it only builds `dist\PalworldMods.zip`.
 
-```
-mkdir dist
-git archive -o dist/PalworldMods.zip HEAD README.md install.cmd stash/README.md stash/install.cmd stash/mod stash/tools travel/README.md travel/install.cmd travel/mod travel/tools
-```
+When two players have different versions, the mod asks the one with the older version to update to the other's release.
 
-The other player subscribes to UE4SS on the Steam Workshop, enables it in Options > Mod Management, closes the game, extracts the zip and double-clicks `install.cmd`.
+## First install for another player
+
+They subscribe to UE4SS on the Steam Workshop, enable it in Options > Mod Management, close the game, extract `PalworldMods.zip` and double-click `install.cmd`.
