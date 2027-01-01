@@ -34,6 +34,7 @@ local function boot(opts)
         rename = function(_, c, name) if not w.broken then c.real.name = name end end, name_of = function(_, c) return c.real.name end,
         longest_name = function() return 24 end,
         watch_link = function(on_host, on_player) w.on_host, w.on_player = on_host, on_player end,
+        can_send = function() return not w.joining end,
         send_to_host = function(c, t) w.asks = (w.asks or 0) + 1 if w.to_host then w.to_host(c, t) end end,
         send_to_player = function(c, t) if w.to_player then w.to_player(c, t) end end,
         locked_for = function(c) return c.real.locked == true end,
@@ -402,12 +403,15 @@ function T.keep_list_puts_problems_first_and_counts_live()
     assert(w.updates == 2, "counting stops after the window closed")
 end
 -- Two PCs: the first world is the host, the second the friend's PC that joined it.
-local function two_pcs()
+local function two_pcs(pc_version)
     local function world()
         return { bag = { slot(0, "Wood", 50), slot(1) }, chests = {
             { key = "R1", name = "ammo [R]", slots = { slot(0, "Wood", 60) } }, { key = "S1", name = "[S]", slots = { slot(0, "Wood", 90), slot(1) } } } }
     end
-    local host, pc = boot(world()), boot(world())
+    local host = boot(world())
+    package.loaded.version = pc_version
+    local pc = boot(world())
+    package.loaded.version = nil
     pc.host = false
     pc.to_host = function(_, text) host.on_host(host.friend, text) end
     host.to_player = function(c, text) assert(c == host.friend) pc.on_player(pc.me, text) end
@@ -445,8 +449,21 @@ function T.linked_pc_uses_the_hosts_keep_lists()
 end
 function T.without_an_answer_chat_is_used()
     local w = boot({ bag = {}, chests = {} })
-    w.host = false w.run(2000) assert(w.asks == 10)
+    w.host, w.joining = false, true w.run(2000) assert(not w.asks, "waits until the connection is ready")
+    w.joining = false w.run(2000) assert(w.asks == 10)
     w.click("stock") assert(w.sent[1] == "!stock" and w.asks == 10)
+    assert(w.panel[1]:find("The host's Stash doesn't answer"), w.panel[1])
+end
+function T.different_versions_are_reported_to_both_players()
+    local version = require("version")
+    local host, pc = two_pcs("0.9.0")
+    pc.run(2000) host.run() pc.run(2)
+    assert(#host.said == 2, "once each")
+    assert(host.said[1]:find("^friend: You have Stash 0.9.0 and the host has " .. version), host.said[1])
+    assert(host.said[2]:find("^host: friend has Stash 0.9.0 and you have " .. version), host.said[2])
+    pc.click("stock") assert(pc.sent[1] == "!stock" and pc.panel[1]:find("The host has Stash " .. version .. " and you have 0.9.0", 1, true), pc.panel[1])
+    host.on_host(host.friend, require("wire").encode({ type = "hello" })) host.run()
+    assert(host.said[3]:find("You have Stash an older version"), host.said[3])
 end
 function T.host_checks_the_link_with_itself()
     local w = boot({ bag = {}, chests = {} })

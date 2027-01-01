@@ -63,7 +63,9 @@ The inventory and chest windows have buttons for these actions, with their keys.
 
 A player who joins the host can install the mod too, and then gets the same buttons and panels. The host's mod does the work and keeps all the lists. The two mods talk directly, without chat.
 
-If the host's mod doesn't answer in the first minute, the buttons send chat commands instead. Base stock then answers in chat, Chest setup has no `[R]` list, and that PC keeps its own copy of the keep lists. The log says "the host's mod answers without chat" when the direct way works. The host's own log says it too, because the host checks it with itself.
+Both need the same version, shown in the log as "loaded 1.1.0". When the versions differ, both players get a chat message when one joins.
+
+When the versions differ, or the host's mod doesn't answer in the first minute, the buttons send chat commands instead. Base stock then answers in chat, Chest setup has no `[R]` list, and that PC keeps its own copy of the keep lists. The log says "the host's mod answers without chat" when the direct way works. The host's own log says it too, because the host checks it with itself.
 
 Chests are set up by their custom name:
 

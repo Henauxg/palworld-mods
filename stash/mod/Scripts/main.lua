@@ -6,6 +6,7 @@ local ui = require("ui")
 local labels = require("labels")
 local stock = require("stock")
 local wire = require("wire")
+local VERSION = require("version")
 
 local TICK_MS = 100
 local MOVES_PER_TICK = 8
@@ -24,6 +25,8 @@ local COUNT_TICKS = 10        -- how often an open panel counts again
 local STOCK_TICKS = math.max(1, config.low_stock_seconds) * 1000 // TICK_MS
 local MOST_FOUND = 10
 local HELLO_TICKS, HELLO_TRIES = 50, 10
+local UNTIL_THEN = "Until then, buttons use chat."
+local SAME_VERSION = "Install the same version on both PCs. " .. UNTIL_THEN
 local LONGEST_BUTTON = 28
 local LISTS = { "Default", table.unpack(config.keep_lists) }
 local TAGS = { config.storage_tag, config.input_tag, config.requester_tag, config.personal_tag }
@@ -44,7 +47,8 @@ local outbox, next_say = {}, 0   -- { controller, text }: chat commands this PC 
 local side                    -- the open side panel, see show_panel
 local views = {}              -- the panel each player on another PC has from this host, by player key: { kind, window, path }
 local inbox = {}              -- { controller, message, from_host } from the other PC, handled on the next tick
-local hello = { tries = 0 }   -- { controller, tries, answered }: whether the host's mod answers this PC without chat
+local hello = { tries = 0 }   -- { controller, tries, answered, problem }: whether the host's mod answers without chat
+local told_version = {}       -- by player key: the other version they were told about
 local warned = {}             -- what was low in each base at the last check, as { item = count }
 local last_extra = {}         -- what each requester chest had too much of in the last sweep, as text
 
@@ -1114,6 +1118,7 @@ local function handle(request)
     local view = request.panel and PANELS[command]
     if view and not player.client and showing(player, command) and side.window == request.panel then return ui.close_panel() end
     if is_linked(player) and command ~= "help" then return ask_host(player, request) end
+    if player.remote and request.panel and hello.problem then ui.add(request.panel, hello.problem, "extra") end
     if view and not (player.remote and view.host_only) then
         local ok, problem = pcall(view.open, player, request.panel)
         if not ok then add_text(player, request.panel, tostring(problem), "problem") end
@@ -1147,10 +1152,23 @@ end
 
 local function text_or_nil(value) return type(value) == "string" and value or nil end
 
+-- Answers a player's mod, and tells both players when the versions differ.
+local function greet(controller, version)
+    local player = game.player(controller)
+    if not player then return end    -- still joining, and their mod asks again
+    game.send_to_player(controller, wire.encode({ type = "hello", version = VERSION }))
+    if version == VERSION or told_version[player.key] == (version or "") then return end
+    told_version[player.key] = version or ""
+    local theirs = version or "an older version"
+    game.tell(player, "You have Stash " .. theirs .. " and the host has " .. VERSION .. ". " .. SAME_VERSION)
+    local host = game.player(game.local_controller())
+    if host then game.tell(host, player.name .. " has Stash " .. theirs .. " and you have " .. VERSION .. ". " .. SAME_VERSION) end
+end
+
 -- On the host: what the mod on another PC asks.
 local function answer_client(controller, message)
     if message.type == "hello" then
-        return game.send_to_player(controller, wire.encode({ type = "hello" }))
+        return greet(controller, text_or_nil(message.version))
     elseif message.type == "run" then
         local command = text_or_nil(message.command)
         if not (command and (commands[command] or PANELS[command])) then return end
@@ -1169,8 +1187,13 @@ end
 -- On a PC that joined: what the host's mod wants shown.
 local function show_from_host(controller, message)
     if message.type == "hello" then
+        if message.version ~= VERSION then
+            hello.problem = "The host has Stash " .. (text_or_nil(message.version) or "an older version") .. " and you have "
+                .. VERSION .. ". " .. SAME_VERSION
+            return game.log(hello.problem)
+        end
         if not hello.answered then game.log("the host's mod answers without chat") end
-        hello.answered = true
+        hello.answered, hello.problem = true, nil
     elseif message.type == "add" then
         ui.add(message.window, message.text, message.style)
     elseif message.type == "open" then
@@ -1198,11 +1221,15 @@ end
 -- directions work.
 local function say_hello()
     local controller = game.local_controller()
-    if not controller then return end
+    if not controller or not game.can_send(controller) then return end
     if not game.valid(hello.controller) then hello = { controller = controller, tries = 0 } end
-    if hello.answered or hello.tries >= HELLO_TRIES then return end
+    if hello.answered or hello.problem then return end
+    if hello.tries >= HELLO_TRIES then
+        hello.problem = "The host's Stash doesn't answer. The host needs version " .. VERSION .. " too. " .. UNTIL_THEN
+        return game.log(hello.problem)
+    end
     hello.tries = hello.tries + 1
-    game.send_to_host(controller, wire.encode({ type = "hello" }))
+    game.send_to_host(controller, wire.encode({ type = "hello", version = VERSION }))
 end
 
 local function advance(owner, job)
@@ -1237,7 +1264,7 @@ local function on_tick()
     if tick % HELLO_TICKS == 0 then
         local ok, problem = pcall(say_hello)
         if not ok then
-            hello.tries = HELLO_TRIES
+            hello.problem = "Could not reach the host's Stash. " .. UNTIL_THEN
             game.log("could not reach the host's mod: " .. tostring(problem))
         end
     end
@@ -1329,4 +1356,4 @@ LoopInGameThreadWithDelay(TICK_MS, function()
     if not ok then game.log("buttons failed: " .. tostring(problem)) end
 end)
 
-game.log("loaded")
+game.log("loaded " .. VERSION)

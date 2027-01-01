@@ -6,7 +6,7 @@ local CHEST_BLUEPRINT = "/Game/Pal/Blueprint/MapObject/BuildObject/BP_BuildObjec
 local CHEST_COMPONENT = "_C:PalMapObjectItemChestParameter_GEN_VARIABLE"
 local FILTER_CATEGORY, FILTER_INDIVIDUAL = 0, 1
 local DEFAULT_LONGEST_NAME = 24
-local LINK_MARK = "stash1:"
+local LINK_MARK = "stash1:"     -- keep this the same, so that different versions can still tell each other apart
 
 function G.log(message)
     print("[Stash] " .. tostring(message) .. "\n")
@@ -343,6 +343,11 @@ end
 
 -- The mods on two PCs talk through two game functions that carry a text and do nothing with it here: renaming a chest
 -- that doesn't exist, and showing a debug message.
+function G.can_send(controller)
+    local transmitter = controller.Transmitter
+    return valid(transmitter) and valid(transmitter:GetMapObject())
+end
+
 function G.send_to_host(controller, text)
     controller.Transmitter:GetMapObject():RequestChangeCustomName_ToServer({ A = 0, B = 0, C = 0, D = 0 }, LINK_MARK .. text)
 end

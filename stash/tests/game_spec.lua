@@ -171,6 +171,8 @@ function T.link_only_hears_its_own_messages()
     function transmitter:GetMapObject() return component end
     function transmitter:Debug_ReceiveLogTreasureBoxLocalPlayerAround_ToRequestPlayer(text) hooks.Debug_ReceiveLogTreasureBoxLocalPlayerAround_ToRequestPlayer(self, name(text)) end
     controller.Transmitter, controller.HasAuthority, REMOTE = transmitter, function() return true end, false
+    function transmitter:IsValid() return true end
+    assert(not G.can_send({}) and not G.can_send(controller)) function component:IsValid() return true end assert(G.can_send(controller))
     G.send_to_host(controller, "a") G.send_to_player(controller, "b")
     G.rename(controller, G.chests(controller.Pawn)[1], "[S] Wood")
     REMOTE = true G.send_to_player(controller, "c") REMOTE = nil
