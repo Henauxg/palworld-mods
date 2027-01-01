@@ -21,5 +21,5 @@ if not file then return defaults end
 file:close()
 local ok, own = pcall(dofile, OWN)
 if ok and type(own) == "table" then return merge(defaults, own) end
-print("[Travel] data\\config.lua has a mistake, so the normal settings are used: " .. tostring(own) .. "\n")
+print("[" .. require("mod") .. "] data\\config.lua has a mistake, so the normal settings are used: " .. tostring(own) .. "\n")
 return defaults

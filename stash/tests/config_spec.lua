@@ -6,7 +6,7 @@ local function load_with(text)
     io.open = function(name, mode) return open(name:find("data/config.lua", 1, true) and path or name, mode) end
     dofile = function() return real_dofile(path) end
     package.loaded.defaults = nil
-    local ok, config = pcall(loadfile(SCRIPTS .. "/config.lua"))
+    local ok, config = pcall(loadfile(SHARED .. "/config.lua"))
     io.open, dofile = open, real_dofile
     os.remove(path)
     assert(ok, config)

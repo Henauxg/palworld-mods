@@ -2,13 +2,7 @@
 
 A Palworld mod (UE4SS Lua) that lists your bases and recently used travel points on the map. One click travels there. The list shows when you open the map inside one of your bases or from a travel point.
 
-Each player who wants the list installs the mod on their own PC.
-
-## Install
-
-1. Subscribe to [UE4SS](https://steamcommunity.com/sharedfiles/filedetails/?id=3625223587) on the Steam Workshop.
-2. In Palworld, open Options > Mod Management, enable UE4SS, then close the game.
-3. Double-click `install.cmd`. It backs up your saves to `backups\` and copies the mod.
+Each player who wants the list installs the mod on their own PC. See [Install](../README.md#install).
 
 ## Use
 
@@ -28,9 +22,3 @@ To rename the base you are in, type `!base Ore mine` in chat. You can also edit 
 To also show the list in the inventory, set `enabled = true` under `inventory` in `data\config.lua`.
 
 All settings are listed in `mod/Scripts/defaults.lua`. To change some, create `data\config.lua` in the installed mod's folder with only those settings, for example `return { recent_points = 20 }`. Updates never touch that file.
-
-## Test
-
-`python tests/run.py` (needs `pip install lupa`).
-
-Messages from the game are in `UE4SS.log`, on lines starting with `[Travel]`.

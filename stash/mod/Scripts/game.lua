@@ -1,84 +1,23 @@
 -- Everything that touches Palworld objects.
-local G = {}
+local unreal = require("unreal")
+local valid, unwrap, library, guid, guid_key, each = unreal.valid, unreal.unwrap, unreal.library, unreal.guid, unreal.guid_key, unreal.each
+local NO_GUID = unreal.NO_GUID
+local link = require("link")("stash1:")
+
+local G = { log = unreal.log, valid = valid, unwrap = unwrap, guid_key = guid_key, is_host = unreal.is_host,
+    local_controller = unreal.local_controller, can_send = link.can_send, send_to_host = link.send_to_host,
+    send_to_player = link.send_to_player, watch_link = link.watch }
 
 local CHEST_MODEL, FEED_BOX_MODEL = "PalMapObjectItemChestModel", "PalMapObjectPalFoodBoxModel"
-local UNNAMED_BASE = "テンプレート名"    -- part of the placeholder the game gives to bases without a name
 local CHEST_BLUEPRINT = "/Game/Pal/Blueprint/MapObject/BuildObject/BP_BuildObject_%s.BP_BuildObject_%s"
 local CHEST_COMPONENT = "_C:PalMapObjectItemChestParameter_GEN_VARIABLE"
 local FILTER_CATEGORY, FILTER_INDIVIDUAL = 0, 1
 local DEFAULT_LONGEST_NAME = 24
-local WORKS = 13             -- kinds of work in the game
-local TYPING = "StashTyping"    -- our own switch for the menu keys; they work when no switch is off
-local FADED = 0.25
-local LINK_MARK = "stash1:"     -- keep this the same, so that different versions can still tell each other apart
-
-function G.log(message)
-    print("[Stash] " .. tostring(message) .. "\n")
-end
-
-local function valid(object)
-    if object == nil then return false end
-    local ok, result = pcall(function() return object:IsValid() end)
-    return ok and result == true
-end
-G.valid = valid
-
--- UE4SS wraps hook parameters and array elements. Calling get() on a plain object is not safe, so check the type.
-local function unwrap(value)
-    if type(value) ~= "userdata" then return value end
-    local ok, kind = pcall(function() return value:type() end)
-    if ok and (kind == "RemoteUnrealParam" or kind == "LocalUnrealParam") then return value:get() end
-    return value
-end
-G.unwrap = unwrap
-
-local function library(name)
-    local object = StaticFindObject("/Script/Pal.Default__" .. name)
-    assert(valid(object), "missing game library " .. name)
-    return object
-end
-
-local function guid(value)
-    return { A = value.A, B = value.B, C = value.C, D = value.D }
-end
-
-local function guid_key(value)
-    return string.format("%08X%08X%08X%08X", value.A & 0xFFFFFFFF, value.B & 0xFFFFFFFF,
-        value.C & 0xFFFFFFFF, value.D & 0xFFFFFFFF)
-end
-G.guid_key = guid_key
-
-local NO_GUID = string.rep("0", 32)
-
-local function each(array, visit)
-    if type(array) == "table" then
-        for _, element in ipairs(array) do visit(unwrap(element)) end
-    elseif array ~= nil then
-        array:ForEach(function(_, element) visit(unwrap(element)) end)
-    end
-end
 
 local function name_set(array)
     local set = {}
     each(array, function(name) set[name:ToString()] = true end)
     return set
-end
-
--- FindAllOf takes about 15 ms, so the result is kept until the game destroys it.
-local own_controller
-function G.local_controller()
-    if valid(own_controller) then return own_controller end
-    own_controller = nil
-    for _, controller in ipairs(FindAllOf("PalPlayerController") or {}) do
-        if valid(controller) and controller:IsLocalPlayerController() then
-            own_controller = controller
-            return controller
-        end
-    end
-end
-
-function G.is_host(controller)
-    return controller:HasAuthority()
 end
 
 function G.say(controller, text)
@@ -294,10 +233,8 @@ function G.own_bases(player)
     local guild, bases = guid_key(library("PalUtility"):GetGuildByPlayerUId(player.pawn, player.uid).ID), {}
     for _, base in ipairs(FindAllOf("PalBaseCampModel") or {}) do
         if valid(base) and guid_key(base:GetGroupIdBelongTo()) == guild then
-            local id, name = guid_key(base:GetId()), base:GetBaseCampName():ToString()
-            if id ~= NO_GUID then
-                bases[#bases + 1] = { id = id, name = name:find(UNNAMED_BASE, 1, true) and "" or name }
-            end
+            local id = guid_key(base:GetId())
+            if id ~= NO_GUID then bases[#bases + 1] = { id = id, name = unreal.base_name(base) } end
         end
     end
     table.sort(bases, function(a, b) return a.id < b.id end)
@@ -380,202 +317,6 @@ end
 function G.longest_name(world)
     local ok, longest = pcall(function() return library("PalUtility"):GetGameSetting(world).MapObjectCustomNameMaxLength end)
     return ok and math.type(longest) == "integer" and longest > 0 and longest or DEFAULT_LONGEST_NAME
-end
-
--- The mods on two PCs talk through two game functions that carry a text and do nothing with it here: renaming a chest
--- that doesn't exist, and showing a debug message.
-function G.can_send(controller)
-    local transmitter = controller.Transmitter
-    return valid(transmitter) and valid(transmitter:GetMapObject())
-end
-
-function G.send_to_host(controller, text)
-    controller.Transmitter:GetMapObject():RequestChangeCustomName_ToServer({ A = 0, B = 0, C = 0, D = 0 }, LINK_MARK .. text)
-end
-
-function G.send_to_player(controller, text)
-    controller.Transmitter:Debug_ReceiveLogTreasureBoxLocalPlayerAround_ToRequestPlayer(LINK_MARK .. text)
-end
-
--- Calls on_host(controller, text) for a text from a player, and on_player(controller, text) for one from the host.
-function G.watch_link(on_host, on_player)
-    local function listen(path, transmitter_of, handler, wanted)
-        RegisterHook(path, function(self, first, second)
-            local ok, problem = pcall(function()
-                local text = unwrap(second or first):ToString()
-                if text:sub(1, #LINK_MARK) ~= LINK_MARK then return end
-                local controller = transmitter_of(unwrap(self)):GetOwner()
-                if valid(controller) and wanted(controller) then handler(controller, text:sub(#LINK_MARK + 1)) end
-            end)
-            if not ok then G.log("could not read a message from the other PC: " .. tostring(problem)) end
-        end)
-    end
-    listen("/Script/Pal.PalNetworkMapObjectComponent:RequestChangeCustomName_ToServer",
-        function(component) return component:GetOwner() end, on_host, G.is_host)
-    listen("/Script/Pal.PalNetworkTransmitter:Debug_ReceiveLogTreasureBoxLocalPlayerAround_ToRequestPlayer",
-        function(transmitter) return transmitter end, on_player,
-        function(controller) return controller:IsLocalPlayerController() end)
-end
-
--- Turns the keys of the game's menus on or off. The mouse keeps working. Returns false outside a world.
-function G.set_menu_keys(on)
-    local controller = G.local_controller()
-    if not controller then return false end
-    library("PalUIUtility"):SetEnableCommonUIInput(controller, FName(TYPING), on)
-    return true
-end
-
-function G.menu_keys_work() return library("PalUIUtility"):IsEnableCommonUIInput(G.local_controller()) end
-
-local species = {}
-local function species_name(world, id)
-    if not species[id] then
-        local ok, text = pcall(function()
-            local out = {}
-            library("PalUtility"):GetDatabaseCharacterParameter(world):GetLocalizedCharacterName(FName(id), out)
-            return unwrap(out.OutText):ToString()
-        end)
-        species[id] = ok and text ~= "" and text or id
-    end
-    return species[id]
-end
-
-local work_names
--- The kinds of work in the game's language, by the game's number.
-function G.work_names(world)
-    if work_names then return work_names end
-    work_names = {}
-    for work = 1, WORKS do
-        local ok, text = pcall(function()
-            local out = {}
-            library("PalUIUtility"):GetWorkSuitabilityName(world, work, out)
-            return unwrap(out.outName):ToString()
-        end)
-        work_names[work] = ok and text ~= "" and text or nil
-    end
-    return work_names
-end
-
--- On a PC that joined: asks the host to send every page of the Palbox, or only the open one again.
-function G.sync_palbox(player, on) player.state:RequestForceSyncPalBoxSlot_ToServer(on) end
-
--- Starts reading the player's Palbox. Call read_palbox until it returns true, then use `pals`.
-function G.palbox_reader(player)
-    local storage = player.state:GetPalStorage()
-    assert(valid(storage), "no Palbox data")
-    local container, per_page = storage.TargetContainer, storage.SlotNumInPage
-    assert(valid(container) and per_page > 0, "the Palbox is not loaded")
-    return { world = player.pawn, container = container, per_page = per_page, next = 0, count = container:Num(), pals = {} }
-end
-
-local function read_pal(reader, index)
-    local slot = reader.container:Get(index)
-    if not valid(slot) or slot:IsEmpty() then return end
-    local handle = slot:GetHandle()
-    local parameter = valid(handle) and handle:TryGetIndividualParameter() or nil
-    if not valid(parameter) then parameter = slot.ReplicateIndividualParameter end
-    if not valid(parameter) then return end
-    local saved = parameter.SaveParameter
-    return { slot = index, page = index // reader.per_page, position = index % reader.per_page,
-        container = reader.container, per_page = reader.per_page, species = species_name(reader.world, saved.CharacterID:ToString()),
-        nickname = saved.NickName:ToString(), level = saved.Level, gender = saved.Gender, parameter = parameter }
-end
-
-function G.read_palbox(reader, slots)
-    assert(valid(reader.container) and valid(reader.world), "the Palbox was unloaded")
-    local last = math.min(reader.next + slots, reader.count) - 1
-    for index = reader.next, last do reader.pals[#reader.pals + 1] = read_pal(reader, index) end
-    reader.next = last + 1
-    return reader.next >= reader.count
-end
-
--- A Pal's level in a kind of work, with what condensing added.
-function G.work_rank(pal, work)
-    return valid(pal.parameter) and pal.parameter:GetWorkSuitabilityRankWithCharacterRank(work) or 0
-end
-
-local box_list_path
--- The box list of the Palbox window on the screen, or nil.
-local function box_list()
-    local known = box_list_path and StaticFindObject(box_list_path)
-    if valid(known) and known:IsVisible() then return known end
-    for _, list in ipairs(FindAllOf("WBP_BoxPalList_C") or {}) do
-        if valid(list) and list:GetFullName():find("/Engine/Transient", 1, true) and list:IsVisible() then
-            box_list_path = list:GetFullName():match("^%S+%s+(.+)$")
-            return list
-        end
-    end
-end
-
--- Shows the page a Pal is on in the open Palbox. Returns false when it isn't open.
-function G.open_palbox_page(pal)
-    local list = box_list()
-    if not list then return false end
-    list:SetPagePalBoxList(pal.page)
-    list.WBP_BoxPalListBase:SetCurrentPageNum_WithoutEvent(pal.page)    -- the title and the slider
-    return true
-end
-
--- The page the open Palbox is on, or nil.
-function G.palbox_page()
-    local list = box_list()
-    return list and list.WBP_BoxPalListBase.LastSelectedPageNum
-end
-
--- The Pal pictures on a page of the box: { button, slot }. Each picture is asked for its slot, or else for its Pal.
-local function pictures(pal)
-    local by_slot, by_pal, found = {}, {}, {}
-    if not valid(pal.container) then return found end
-    for index = pal.page * pal.per_page, math.min((pal.page + 1) * pal.per_page, pal.container:Num()) - 1 do
-        local slot = pal.container:Get(index)
-        if valid(slot) then
-            by_slot[slot:GetAddress()] = index
-            local handle = not slot:IsEmpty() and slot:GetHandle()
-            local parameter = valid(handle) and handle:TryGetIndividualParameter() or nil
-            if valid(parameter) then by_pal[parameter:GetAddress()] = index end
-        end
-    end
-    for _, button in ipairs(FindAllOf("WBP_PalCharacterSlotButtonBase_C") or {}) do
-        if valid(button) and button:GetFullName():find("/Engine/Transient", 1, true) then
-            local out, index = {}, nil
-            button:GetTargetSlot(out)
-            local shown = unwrap(out.TargetSlot)
-            if valid(shown) then
-                index = by_slot[shown:GetAddress()]
-            else
-                button:GetIndividualParameter(out)
-                shown = unwrap(out.IndividualParameter)
-                index = valid(shown) and by_pal[shown:GetAddress()] or nil
-            end
-            if index then found[#found + 1] = { button = button, slot = index } end
-        end
-    end
-    return found
-end
-
-local faded = {}    -- paths of the faded pictures
-
--- Makes a Pal stand out on its page by fading the others. Returns false when its picture is not on the screen.
-function G.mark_pal(pal)
-    local all, target = pictures(pal), false
-    for _, picture in ipairs(all) do target = target or picture.slot == pal.slot end
-    if not target then return false end
-    for _, picture in ipairs(all) do
-        if picture.slot ~= pal.slot then
-            picture.button:SetRenderOpacity(FADED)
-            faded[#faded + 1] = picture.button:GetFullName():match("^%S+%s+(.+)$")
-        end
-    end
-    return true
-end
-
--- Undoes mark_pal. The game uses the same pictures for every page.
-function G.unmark_pals()
-    for _, path in ipairs(faded) do
-        local button = StaticFindObject(path)
-        if valid(button) then button:SetRenderOpacity(1) end
-    end
-    faded = {}
 end
 
 -- The game unloads chest blueprints nobody uses and loads them again at their normal size, so call this often.

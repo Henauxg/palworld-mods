@@ -1,14 +1,6 @@
 # Stash
 
-A Palworld mod (UE4SS Lua) that sorts your inventory into base chests. It runs on the host's PC.
-
-## Install
-
-1. Subscribe to [UE4SS](https://steamcommunity.com/sharedfiles/filedetails/?id=3625223587) on the Steam Workshop.
-2. In Palworld, open Options > Mod Management, enable UE4SS, then close the game.
-3. Double-click `install.cmd`. It runs `tools\deploy.ps1`, which backs up your saves to `backups\` and copies the mod.
-
-Run step 3 again after every change to the mod.
+A Palworld mod (UE4SS Lua) that sorts your inventory into base chests. It runs on the host's PC. See [Install](../README.md#install).
 
 ## Use
 
@@ -62,15 +54,6 @@ With several bases, the buttons at the top of Base stock show the others. They t
 
 "Restock when I get home", at the bottom of the keep list panel, runs Restock by itself when you arrive in one of your bases from another base, or after at least a minute outside. It is off until you turn it on, and each player has their own setting.
 
-The Palbox has a search field. It only looks, and never moves a Pal:
-
-- A name finds Pals by species or by the name you gave them: `anubis`.
-- A job finds every Pal that can do it, best first: `mining`. A number after it is the lowest level: `mining 3`.
-- `lv 40` finds Pals of level 40 and up.
-- Conditions can be combined: `anubis mining 3 lv 40`.
-
-"Show" opens the page the Pal is on and fades the other Pals on that page. Move the field with `palbox = { x = ..., y = ... }` in `data\config.lua`.
-
 Every base is separate. The mod never moves items from one base to another.
 
 "Chest setup" in the chest window opens a panel for the open chest:
@@ -87,7 +70,7 @@ The inventory and chest windows have buttons for these actions, with their keys.
 
 A player who joins the host can install the mod too, and then gets the same buttons and panels. The host's mod does the work and keeps all the lists. The two mods talk directly, without chat.
 
-Both need the same version, shown in the log as "loaded 1.3.0". When the versions differ, both players get a chat message when one joins. The player with the older version is also asked to update, the next time they open a chest or their inventory. "Update" opens a window that downloads that version from this repository's GitHub releases and installs both mods. Nothing is downloaded without that click. Lists and settings stay.
+Both need the same version. The log shows it on the line `[Stash] loaded`. When the versions differ, both players get a chat message when one joins. The [Updater](../updater/README.md) also offers the newer version to the player with the older one.
 
 When the versions differ, or the host's mod doesn't answer in the first minute, the buttons send chat commands instead. Base stock then answers in chat, Chest setup has no `[R]` list, and that PC keeps its own copy of the keep lists. The log says "the host's mod answers without chat" when the direct way works. The host's own log says it too, because the host checks it with itself.
 
@@ -113,10 +96,4 @@ return {
 }
 ```
 
- Chest sizes only apply to chests built with the mod running.
-
-## Test
-
-`python tests/run.py` (needs `pip install lupa`).
-
-Messages from the game are in `UE4SS.log`, on lines starting with `[Stash]`.
+Chest sizes only apply to chests built with the mod running.

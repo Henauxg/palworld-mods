@@ -7,11 +7,10 @@ local labels = require("labels")
 local stock = require("stock")
 local wire = require("wire")
 local VERSION = require("version")
-local update = require("update")
-local palbox = require("palbox")
+local is_newer = require("newer")
 
 local TICK_MS = 100
-local UI_TICK_MS = 30          -- clicks, panels and the Palbox search
+local UI_TICK_MS = 30          -- clicks and panels
 local MOVES_PER_TICK = 8
 local SETTLE_TICKS = 5        -- wait before counting what really moved
 local RESIZE_TICKS = 3
@@ -32,7 +31,7 @@ local BASES_IN_A_LINE, LONGEST_BASE_BUTTON = 4, 18
 local VISIT_TICKS, AWAY_TICKS, ARRIVE_TICKS = 20, 600, 30
 local FOOD = { Food = true, Meal = true, Dish = true, DishFood = true, CookedFood = true }    -- filter categories
 local HELLO_TICKS, HELLO_TRIES = 50, 10
-local OFFER_TICKS = 5
+local ALL_MODS_SINCE = "1.4.0"    -- an older updater only knows Stash and Travel
 local UNTIL_THEN = "Until then, buttons use chat."
 local SAME_VERSION = "Install the same version on both PCs. " .. UNTIL_THEN
 local LONGEST_BUTTON = 28
@@ -58,7 +57,6 @@ local side                    -- the open side panel, see show_panel
 local views = {}              -- the panel each player on another PC has from this host, by player key: { kind, window, path }
 local inbox = {}              -- { controller, message, from_host } from the other PC, handled on the next tick
 local hello = { tries = 0 }   -- { controller, tries, answered, problem }: whether the host's mod answers without chat
-local offer                   -- { version, shown }: a newer version the other PC has
 local told_version = {}       -- by player key: the other version they were told about
 local visits = {}             -- by player key: { base, left, due }, for restocking when they come home
 local warned = {}             -- what was low in each base at the last check, as { item = count }
@@ -1326,10 +1324,7 @@ local function ask_host(player, request)
         name = request.name, container = container }))
 end
 
-local install_offer
-
 local function handle(request)
-    if request.command == "install" and not request.client then return install_offer(request.panel) end
     local controller, command = request.controller or game.local_controller(), request.command
     if not game.valid(controller) then return end
     local player = game.player(controller)
@@ -1374,41 +1369,6 @@ end
 
 local function text_or_nil(value) return type(value) == "string" and value or nil end
 
-local function offer_update(version)
-    if update.is_newer(version, VERSION) and not (offer and not update.is_newer(version, offer.version)) then
-        offer = { version = version }
-    end
-end
-
--- Forgets the open panel before another one takes its place.
-local function drop_panel()
-    save_edits()
-    side = nil
-end
-palbox.before_open = drop_panel
-
--- Asks once, the first time the player opens a window with our buttons.
-local function show_offer()
-    local window = ui.visible_window()
-    if not window then return end
-    offer.shown = true
-    drop_panel()
-    ui.open_panel(window, { title = "Update to " .. offer.version .. "?",
-        buttons = { { command = "install" }, { command = "close", text = "Not now" } }, lines = {
-            { style = "text", text = "The player you are with has version " .. offer.version .. " of the mods, and you have " .. VERSION .. "." },
-            { style = "text", text = "Update downloads it from github.com/Henauxg/palworld-mods in a separate window. "
-                .. "Your lists and settings stay. Restart Palworld afterwards." } } })
-end
-
-function install_offer(window)
-    ui.close_panel()
-    if not offer then return end
-    local ok, problem = update.start(DATA .. "../update.ps1", offer.version)
-    game.log("update to " .. offer.version .. ": " .. (ok and "started" or tostring(problem)))
-    ui.add(window, ok and "The update runs in its own window. Restart Palworld when it is done."
-        or "Could not start the update: " .. tostring(problem), ok and "good" or "problem")
-end
-
 -- Answers a player's mod, and tells both players when the versions differ.
 local function greet(controller, version)
     local player = game.player(controller)
@@ -1416,9 +1376,12 @@ local function greet(controller, version)
     game.send_to_player(controller, wire.encode({ type = "hello", version = VERSION }))
     if version == VERSION or told_version[player.key] == (version or "") then return end
     told_version[player.key] = version or ""
-    offer_update(version)
     local theirs = version or "an older version"
-    game.tell(player, "You have Stash " .. theirs .. " and the host has " .. VERSION .. ". " .. SAME_VERSION)
+    local advice = SAME_VERSION
+    if not version or is_newer(ALL_MODS_SINCE, version) then
+        advice = "Update can't add the new mods. Download " .. VERSION .. " from github.com/Henauxg/palworld-mods and run its install.cmd."
+    end
+    game.tell(player, "You have Stash " .. theirs .. " and the host has " .. VERSION .. ". " .. advice)
     local host = game.player(game.local_controller())
     if host then game.tell(host, player.name .. " has Stash " .. theirs .. " and you have " .. VERSION .. ". " .. SAME_VERSION) end
 end
@@ -1448,7 +1411,6 @@ local function show_from_host(controller, message)
         if message.version ~= VERSION then
             hello.problem = "The host has Stash " .. (text_or_nil(message.version) or "an older version") .. " and you have "
                 .. VERSION .. ". " .. SAME_VERSION
-            offer_update(text_or_nil(message.version))
             return game.log(hello.problem)
         end
         if not hello.answered then game.log("the host's mod answers without chat") end
@@ -1531,10 +1493,6 @@ local function on_tick()
             game.log("could not reach the host's mod: " .. tostring(problem))
         end
     end
-    if offer and not offer.shown and tick % OFFER_TICKS == 0 then
-        local ok, problem = pcall(show_offer)
-        if not ok then game.log("could not ask about the update: " .. tostring(problem)) end
-    end
     if side and next(side.changed) and tick >= side.due then save_edits() end
     if side and side.live and tick % COUNT_TICKS == 0 then
         local ok, problem = pcall(update_panel)
@@ -1616,14 +1574,9 @@ game.watch_chests()
 if config.buttons.enabled then
     ui.start({
         command = function(command, panel, arg)
-            if panel == "palbox" then return palbox.on_command(command) end
             requests[#requests + 1] = { command = command, panel = panel, name = arg > 0 and tostring(arg) or nil }
         end,
-        row = function(action, index)
-            if action == "goto" then return palbox.on_row(index) end
-            on_row(action, index)
-        end,
-        text = palbox.on_text,
+        row = on_row,
     })
 end
 
@@ -1636,7 +1589,6 @@ LoopInGameThreadWithDelay(UI_TICK_MS, function()
     local ok, problem = pcall(answer_player)
     if not ok then game.log("request failed: " .. tostring(problem)) end
     if not config.buttons.enabled then return end
-    palbox.tick()
     ok, problem = pcall(ui.tick)
     if not ok then game.log("buttons failed: " .. tostring(problem)) end
 end)

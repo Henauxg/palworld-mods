@@ -1,61 +1,18 @@
 -- Everything that touches Palworld objects, except widgets.
-local G = {}
+local unreal = require("unreal")
+local valid, unwrap, library, guid, guid_key = unreal.valid, unreal.unwrap, unreal.library, unreal.guid, unreal.guid_key
+local NO_GUID = unreal.NO_GUID
+
+local G = { log = unreal.log, valid = valid, guid_key = guid_key }
 
 local FAST_TRAVEL, BASE = 3, 4       -- EPalLocationType
 local DROPPED = { [12] = "Your Pals", [13] = "Your bag" }    -- what a player leaves where they die
 local TRAVEL_POINT_NAMES = 25        -- EPalLocalizeTextCategory::MapRespawnPoint
 local DIRECTIONS = { [0] = "N", "NE", "E", "SE", "S", "SW", "W", "NW" }
-local UNNAMED_BASE = "テンプレート名"    -- part of the placeholder the game gives to bases without a name
-local NO_GUID = string.rep("0", 32)
-
-function G.log(message) print("[Travel] " .. tostring(message) .. "\n") end
-
-local function valid(object)
-    if not object then return false end
-    local ok, result = pcall(function() return object:IsValid() end)
-    return ok and result == true
-end
-G.valid = valid
-
--- UE4SS wraps hook parameters and array elements. Calling get() on a plain object is not safe, so check the type.
-local function unwrap(value)
-    if type(value) ~= "userdata" then return value end
-    local ok, kind = pcall(function() return value:type() end)
-    if ok and (kind == "RemoteUnrealParam" or kind == "LocalUnrealParam") then return value:get() end
-    return value
-end
-G.unwrap = unwrap
-
-local function library(name)
-    local object = StaticFindObject("/Script/Pal.Default__" .. name)
-    assert(valid(object), "missing game library " .. name)
-    return object
-end
-
-local function guid(value) return { A = value.A, B = value.B, C = value.C, D = value.D } end
-
-local function guid_key(value)
-    return string.format("%08X%08X%08X%08X", value.A & 0xFFFFFFFF, value.B & 0xFFFFFFFF,
-        value.C & 0xFFFFFFFF, value.D & 0xFFFFFFFF)
-end
-G.guid_key = guid_key
-
--- FindAllOf takes about 15 ms, so the result is kept until the game destroys it.
-local own_controller
-local function local_controller()
-    if valid(own_controller) then return own_controller end
-    own_controller = nil
-    for _, controller in ipairs(FindAllOf("PalPlayerController") or {}) do
-        if valid(controller) and controller:IsLocalPlayerController() then
-            own_controller = controller
-            return controller
-        end
-    end
-end
 
 -- The player on this PC, or nil while there is none.
 function G.player()
-    local controller = local_controller()
+    local controller = unreal.local_controller()
     if not controller then return nil end
     local state, character = controller.PlayerState, controller:GetDefaultPlayerCharacter()
     if not (valid(state) and valid(character)) then return nil end
@@ -98,10 +55,7 @@ end
 local function base_names()
     local names = {}
     for _, model in ipairs(FindAllOf("PalBaseCampModel") or {}) do
-        if valid(model) then
-            local name = model:GetBaseCampName():ToString()
-            names[guid_key(model:GetId())] = name:find(UNNAMED_BASE, 1, true) and "" or name
-        end
+        if valid(model) then names[guid_key(model:GetId())] = unreal.base_name(model) end
     end
     return names
 end

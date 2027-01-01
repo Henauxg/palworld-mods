@@ -1,16 +1,14 @@
 -- The travel list. It shows on the map while the player is in one of their bases, or when they opened the map from a
 -- travel point. It can also show in the inventory while they are in a base.
 local config = require("config")
-local game = require("game")
+local unreal = require("unreal")
 local W = require("widgets")
+local windows_of_the_game = require("windows")
 
 local U = {}
 
 local WINDOWS = {
-    inventory = {
-        class = "WBP_InventoryEquipment_C",
-        path = "/Game/Pal/Blueprint/UI/UserInterface/MainMenu/InventoryEquipment/WBP_InventoryEquipment.WBP_InventoryEquipment_C",
-    },
+    inventory = windows_of_the_game.inventory,
     map = {
         class = "WBP_Map_Base_C",
         path = "/Game/Pal/Blueprint/UI/UserInterface/Map/WBP_Map_Base.WBP_Map_Base_C",
@@ -19,6 +17,7 @@ local WINDOWS = {
     },
 }
 local STAR_WIDTH = 24
+local FILL_SIZE = 1           -- ESlateSizeRule::Fill
 local ATTACH_AT_TICKS = { 1, 3, 6, 15, 30 }    -- a new window can need some time before it is complete
 local CHECK_EVERY_TICKS = 10
 
@@ -28,10 +27,50 @@ local changed = false         -- the list has to be drawn again
 local tries = {}              -- { since, done }: attempts to add the panel, by window name
 local windows = {}            -- by path: { name = window name, shown = what the list was built for }
 
+local function padding(left, top, right, bottom) return { Left = left, Top = top, Right = right, Bottom = bottom } end
+
+local function add(column, widget, left, top, right, bottom)
+    column:AddChildToVerticalBox(widget):SetPadding(padding(left, top, right, bottom))
+end
+
+local function wrapped(tree, text, size, color)
+    local block = W.text(tree, text, size, color)
+    block:SetAutoWrapText(true)
+    return block
+end
+
+-- A button with a name and, with `detail`, a dim line under it.
+local function place_button(tree, id, text, detail)
+    local cell, lines = W.button(tree, id), W.create(tree, "VerticalBox", "lines")
+    add(lines, wrapped(tree, text, 10, W.COLORS.text), 0, 0, 0, 0)
+    if detail then add(lines, wrapped(tree, detail, 8, W.COLORS.dim), 0, 0, 0, 0) end
+    W.add_layer(cell, lines, W.FILL, W.FILL, 7, 4)
+    lines:SetVisibility(W.NO_MOUSE)
+    return cell
+end
+
+-- Two widgets side by side. The second gets a fixed width.
+local function side_by_side(tree, wide, narrow, width)
+    local line = W.create(tree, "HorizontalBox", "row")
+    line:AddChildToHorizontalBox(wide):SetSize({ Value = 1, SizeRule = FILL_SIZE })
+    local box = W.create(tree, "SizeBox", "narrow")
+    box:SetWidthOverride(width)
+    box:SetContent(narrow)
+    line:AddChildToHorizontalBox(box):SetPadding(padding(3, 0, 0, 0))
+    return line
+end
+
+local function heading(tree, text)
+    local back = W.create(tree, "Border", "heading")
+    back:SetBrushColor({ R = 0, G = 0, B = 0, A = 0.85 })
+    back:SetContent(wrapped(tree, text, 12, W.COLORS.title))
+    return back
+end
+
 local function root_of(window)
     local tree = window.WidgetTree
-    local root = game.valid(tree) and tree.RootWidget
-    if game.valid(root) then return root, tree end
+    local root = unreal.valid(tree) and tree.RootWidget
+    if unreal.valid(root) then return root, tree end
 end
 
 local function on_click(id)
@@ -49,13 +88,9 @@ local function build(name, root, tree)
     assert(kind == "CanvasPanel", "the " .. name .. " window has an unexpected layout: " .. kind)
     W.hook_buttons(on_click)
     local panel = W.create(tree, "SizeBox", "panel")
-    local slot = root:AddChildToCanvas(panel)
-    slot:SetAnchors({ Minimum = { X = 0.5, Y = 0.5 }, Maximum = { X = 0.5, Y = 0.5 } })
-    slot:SetPosition({ X = config[name].x, Y = config[name].y })
-    slot:SetAutoSize(true)
-    slot:SetZOrder(100)
+    W.place(root, panel, config[name].x, config[name].y, 100)
     panel:SetWidthOverride(config[name].width)
-    panel:SetVisibility(W.HIDDEN)
+    panel:SetVisibility(W.COLLAPSED)
     local back = W.create(tree, "Border", "backdrop")
     panel:SetContent(back)
     back:SetBrushColor({ R = 0.01, G = 0.015, B = 0.02, A = config.background })
@@ -65,55 +100,55 @@ end
 
 local function add_buttons(name, tree, column, places)
     for _, place in ipairs(places) do
-        W.add(column, W.button(tree, name .. "_go_" .. place.location_id, place.name, place.detail), 0, 0, 0, 4)
+        add(column, place_button(tree, name .. "_go_" .. place.location_id, place.name, place.detail), 0, 0, 0, 4)
     end
 end
 
 -- Like add_buttons, with a star beside each place that makes it a favourite.
 local function add_starred(name, tree, column, places)
     for _, place in ipairs(places) do
-        local go = W.button(tree, name .. "_go_" .. place.location_id, place.name, place.detail)
-        local star = W.button(tree, name .. "_star_" .. place.location_id, place.favourite and "★" or "☆")
-        W.add(column, W.row(tree, go, star, STAR_WIDTH), 0, 0, 0, 4)
+        local go = place_button(tree, name .. "_go_" .. place.location_id, place.name, place.detail)
+        local star = place_button(tree, name .. "_star_" .. place.location_id, place.favourite and "★" or "☆")
+        add(column, side_by_side(tree, go, star, STAR_WIDTH), 0, 0, 0, 4)
     end
 end
 
-local function add_note(tree, column, text, color) W.add(column, W.text(tree, text, 9, color), 5, 0, 2, 6) end
+local function add_note(tree, column, text, color) add(column, wrapped(tree, text, 9, color), 5, 0, 2, 6) end
 
 -- list: { dropped, bases, players, favourites, recent, back, note }, or nil to hide the panel. `back` is a single place.
 local function render(name, panel, tree, list)
-    panel:SetVisibility(list and W.SHOWN or W.HIDDEN)
+    panel:SetVisibility(list and W.ONLY_CHILDREN or W.COLLAPSED)
     if not list then return end
     local column = panel:GetChildAt(0):GetChildAt(0)
     column:ClearChildren()
-    if list.note then add_note(tree, column, list.note, W.COLORS.problem) end
+    if list.note then add_note(tree, column, list.note, W.COLORS.missing) end
     if #list.dropped > 0 then
-        W.add(column, W.heading(tree, "Dropped"), 0, 0, 0, 4)
+        add(column, heading(tree, "Dropped"), 0, 0, 0, 4)
         add_buttons(name, tree, column, list.dropped)
     end
     if list.back then
-        W.add(column, W.heading(tree, "Go back"), 0, 0, 0, 4)
+        add(column, heading(tree, "Go back"), 0, 0, 0, 4)
         add_buttons(name, tree, column, { list.back })
     end
-    W.add(column, W.heading(tree, "Bases"), 0, list.back and 6 or 0, 0, 4)
+    add(column, heading(tree, "Bases"), 0, list.back and 6 or 0, 0, 4)
     add_buttons(name, tree, column, list.bases)
     if #list.bases == 0 then add_note(tree, column, "No other base.", W.COLORS.dim) end
     if #list.players > 0 then
-        W.add(column, W.heading(tree, "Players"), 0, 6, 0, 4)
+        add(column, heading(tree, "Players"), 0, 6, 0, 4)
         add_buttons(name, tree, column, list.players)
     end
     local box = W.create(tree, "SizeBox", "points")
-    W.add(column, box, 0, 0, 0, 0)
+    add(column, box, 0, 0, 0, 0)
     box:SetMaxDesiredHeight(config.points_height)
     local scroll = W.create(tree, "ScrollBox", "scroll")
     box:SetContent(scroll)
     local rows = W.create(tree, "VerticalBox", "rows")
     scroll:AddChild(rows)
     if #list.favourites > 0 then
-        W.add(rows, W.heading(tree, "Favourites"), 0, 6, 0, 4)
+        add(rows, heading(tree, "Favourites"), 0, 6, 0, 4)
         add_starred(name, tree, rows, list.favourites)
     end
-    W.add(rows, W.heading(tree, "Recent"), 0, 6, 0, 4)
+    add(rows, heading(tree, "Recent"), 0, 6, 0, 4)
     add_starred(name, tree, rows, list.recent)
     if #list.recent == 0 then
         add_note(tree, rows, "Travel points you use on the map appear here.", W.COLORS.dim)
@@ -122,7 +157,7 @@ end
 
 local function check(path, state)
     local window = StaticFindObject(path)
-    if not game.valid(window) then
+    if not unreal.valid(window) then
         windows[path] = nil
         return
     end
@@ -147,7 +182,7 @@ end
 local function attach(name)
     local added = false
     for _, window in ipairs(FindAllOf(WINDOWS[name].class) or {}) do
-        if game.valid(window) and window:GetFullName():find("/Engine/Transient", 1, true) then
+        if unreal.valid(window) and window:GetFullName():find("/Engine/Transient", 1, true) then
             local root, tree = root_of(window)
             if root then
                 if not W.child_of(root, "panel") then
@@ -170,7 +205,7 @@ function U.refresh() version, changed = version + 1, true end
 function U.close_map()
     for path, state in pairs(windows) do
         local window = state.name == "map" and StaticFindObject(path)
-        if game.valid(window) and window:IsVisible() then window:CloseMap() end
+        if unreal.valid(window) and window:IsVisible() then window:CloseMap() end
     end
 end
 
@@ -188,7 +223,7 @@ end
 
 function U.tick()
     tick = tick + 1
-    W.check_hover()
+    W.tick()
     for name, try in pairs(tries) do
         if tick - try.since >= ATTACH_AT_TICKS[try.done + 1] then
             try.done = try.done + 1

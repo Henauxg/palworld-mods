@@ -153,7 +153,7 @@ function T.map_shows_the_list_at_a_travel_point_or_in_a_base()
     map.hidden = false s.ui.close_map() assert(s.closed)
 end
 function T.a_window_can_be_turned_off()
-    assert(loadfile(SCRIPTS .. "/config.lua")().inventory.enabled == false)
+    assert(loadfile(SHARED .. "/config.lua")().inventory.enabled == false)
     boot()
     assert(notify.WBP_InventoryEquipment_C and notify.WBP_Map_Base_C)
     config.inventory.enabled = false

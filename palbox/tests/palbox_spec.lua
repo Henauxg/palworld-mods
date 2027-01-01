@@ -2,8 +2,8 @@
 local function boot(host)
     local w = { syncs = {}, reads = 0, answers = {}, host = host ~= false, pals = {} }
     for i = 1, 40 do w.pals[i] = { slot = i - 1, page = (i - 1) // 30, position = (i - 1) % 30, species = "Lamball", nickname = i == 32 and "Bob" or "", level = i, gender = 1 } end
-    package.loaded.game = { log = function(t) w.log = t end, local_controller = function() return not w.gone and {} or nil end,
-        player = function(c) return { controller = c, pawn = {} } end, is_host = function() return w.host end,
+    package.loaded.game = { log = function(t) w.log = t end,
+        player = function() return not w.gone and { controller = {}, pawn = {} } or nil end, is_host = function() return w.host end,
         sync_palbox = function(_, on) w.syncs[#w.syncs + 1] = tostring(on) end, work_names = function() return {} end, work_rank = function() return 0 end,
         palbox_reader = function() if w.broken then error("no box") end w.reads = w.reads + 1 return { left = 3, pals = w.pals } end,
         read_palbox = function(r) r.left = r.left - 1 return r.left == 0 end,

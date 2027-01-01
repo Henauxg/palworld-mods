@@ -1,4 +1,4 @@
-# Downloads one release of Stash and Travel from GitHub and installs it over the current one.
+# Downloads one release from GitHub and installs every mod in it over the current ones.
 # The data folders, with the keep lists and your own config.lua, are never touched.
 param(
     [Parameter(Mandatory)][ValidatePattern('^\d{1,3}\.\d{1,3}\.\d{1,3}$')][string]$Version,
@@ -18,23 +18,31 @@ try {
     New-Item -ItemType Directory $work | Out-Null
     Invoke-WebRequest $url -OutFile "$work\mods.zip" -UseBasicParsing
     Expand-Archive "$work\mods.zip" "$work\new"
-    if ((Get-Content "$work\new\stash\mod\Scripts\version.lua" -Raw) -notmatch ('return "' + [regex]::Escape($Version) + '"')) {
+    if ((Get-Content "$work\new\updater\mod\Scripts\version.lua" -Raw) -notmatch ('return "' + [regex]::Escape($Version) + '"')) {
         throw "The download is not version $Version."
     }
-    $installed = "Stash", "Travel" | Where-Object { Test-Path "$mods\$_\Scripts" }
-    foreach ($name in $installed) {
-        $target, $source = "$mods\$name", "$work\new\$($name.ToLower())\mod"
-        if (-not (Test-Path "$source\Scripts\main.lua")) { throw "The download has no $name." }
-        Remove-Item "$target\Scripts.new", "$target\Scripts.old" -Recurse -Force -ErrorAction SilentlyContinue
-        Copy-Item "$source\Scripts" "$target\Scripts.new" -Recurse
+    $new = Get-ChildItem "$work\new" -Directory | Where-Object { Test-Path "$($_.FullName)\mod\Scripts\main.lua" } | ForEach-Object {
+        $name = $_.Name.Substring(0, 1).ToUpper() + $_.Name.Substring(1)
+        @{ Name = $name; Source = "$($_.FullName)\mod"; Target = "$mods\$name" }
     }
-    foreach ($name in $installed) {
-        $target = "$mods\$name"
-        Rename-Item "$target\Scripts" "Scripts.old"
-        try { Rename-Item "$target\Scripts.new" "Scripts" } catch { Rename-Item "$target\Scripts.old" "Scripts"; throw }
-        Remove-Item "$target\Scripts.old" -Recurse -Force
-        Copy-Item "$work\new\$($name.ToLower())\mod\*" $target -Exclude "Scripts" -Force
-        Write-Host "$name is updated."
+    foreach ($mod in $new) {
+        $target = $mod.Target
+        New-Item -ItemType Directory -Force $target, "$target\data" | Out-Null
+        if ((Test-Path "$target\Scripts.old") -and -not (Test-Path "$target\Scripts")) { Rename-Item "$target\Scripts.old" "Scripts" }
+        Remove-Item "$target\Scripts.new", "$target\Scripts.old" -Recurse -Force -ErrorAction SilentlyContinue
+        Copy-Item "$($mod.Source)\Scripts" "$target\Scripts.new" -Recurse
+    }
+    foreach ($mod in $new) {
+        $target = $mod.Target
+        if (Test-Path "$target\Scripts") { Rename-Item "$target\Scripts" "Scripts.old" }
+        try { Rename-Item "$target\Scripts.new" "Scripts" }
+        catch {
+            if (Test-Path "$target\Scripts.old") { Rename-Item "$target\Scripts.old" "Scripts" }
+            throw
+        }
+        Remove-Item "$target\Scripts.old" -Recurse -Force -ErrorAction SilentlyContinue
+        Copy-Item "$($mod.Source)\*" $target -Exclude "Scripts" -Force
+        Write-Host "$($mod.Name) is installed."
     }
     Write-Host "`nVersion $Version is installed. Restart Palworld to use it." -ForegroundColor Green
 } catch {

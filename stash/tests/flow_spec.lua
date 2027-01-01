@@ -82,7 +82,7 @@ local function boot(opts)
         end, tick = function() end, clear = function() w.panel = {} end,
         show_rows = function(rows) w.updates = (w.updates or 0) + 1 return w.rows ~= nil end,
         panel_open = function(window) return w.rows ~= nil and w.editor_window == window end,
-        panel_container = function() return w.window end, visible_window = function() return w.visible end,
+        panel_container = function() return w.window end,
         close_panel = function() w.rows, w.content = nil, nil end,
         open_panel = function(window, content) w.editor_window, w.content, w.rows = window, content, content.rows or {} end,
         add = function(_, text, style) w.panel[#w.panel + 1] = style .. "=" .. text end }
@@ -478,21 +478,13 @@ function T.different_versions_are_reported_to_both_players()
     host.on_host(host.friend, require("wire").encode({ type = "hello" })) host.run()
     assert(host.said[3]:find("You have Stash an older version"), host.said[3])
 end
-function T.older_pc_is_asked_to_update()
-    local version, real, ran = require("version"), os.execute, {}
-    os.execute = function(command) ran[#ran + 1] = command return true end
-    local host, pc = two_pcs("0.9.0")
-    pc.run() assert(not pc.content, "waits for a window")
-    pc.visible = "inventory" host.visible = "inventory" pc.run() host.run()
-    assert(pc.content.title == "Update to " .. version .. "?" and pc.editor_window == "inventory" and not host.content, "only the older one is asked")
-    pc.rows = nil pc.content = nil pc.run(200) assert(not pc.content and #ran == 0, "asks once, and does nothing by itself")
-    pc.click("install", "inventory")
-    assert(#ran == 1 and ran[1]:find("-Version " .. version, 1, true) and pc.panel[#pc.panel]:find("good=The update runs"), pc.panel[#pc.panel])
-    host.on_host(host.friend, require("wire").encode({ type = "run", command = "install", window = "chest" })) host.run()
-    assert(#ran == 1, "another PC can't start an update here")
-    host, pc = two_pcs("9.9.9") pc.visible, host.visible = "chest", "chest" pc.run() host.run()
-    assert(host.content.title == "Update to 9.9.9?" and not pc.content)
-    os.execute = real
+function T.players_from_before_the_new_mods_are_told_to_run_the_installer()
+    local host = boot({ bag = {}, chests = {} })
+    for version, told in pairs({ ["1.3.0"] = true, ["1.4.0"] = false, ["2.0.0"] = false }) do
+        package.loaded.version = "9.0.0" host = boot({ bag = {}, chests = {} }) package.loaded.version = nil
+        host.on_host(host.friend, require("wire").encode({ type = "hello", version = version })) host.run()
+        assert((host.said[1]:find("install.cmd", 1, true) ~= nil) == told, host.said[1])
+    end
 end
 function T.host_checks_the_link_with_itself()
     local w = boot({ bag = {}, chests = {} })

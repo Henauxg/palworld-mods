@@ -25,14 +25,9 @@ local read_due = false
 local syncing = false
 local marked                  -- { pal, due, tries, page }: the Pal to mark, and the page it was marked on once that is done
 
-local function player()
-    local controller = game.local_controller()
-    return controller and game.player(controller)
-end
-
 -- A PC that joined only knows the page it shows, until it asks the host for all of them.
 local function sync(on)
-    local me = player()
+    local me = game.player()
     if not me then syncing = false end    -- the world closed
     if syncing == on or not me or game.is_host(me.controller) then return end
     syncing = on
@@ -58,14 +53,13 @@ local function show(conditions, names)
     end
     local text = #found == 0 and "No Pal in your Palbox matches." or #found .. " of your " .. #box.pals .. " Pals match."
     if #found > #rows then text = text .. " These are the first " .. #rows .. "." end
-    P.before_open()
     ui.clear(WINDOW)
     ui.open_panel(WINDOW, { title = "Palbox search", buttons = { { command = "close" } },
-        lines = { { style = "text", text = text } }, layout = "pals", rows = rows, headings = { name = "Pal" } })
+        lines = { { style = "text", text = text } }, layout = "pals", rows = rows })
 end
 
 local function search()
-    local me = player()
+    local me = game.player()
     if not me then return end
     local names = game.work_names(me.pawn)
     local conditions = pals.parse(typed, names)
@@ -84,7 +78,7 @@ end
 
 local function step()
     if read_due then
-        local me = player()
+        local me = game.player()
         if not me then return end
         read_due, reader = false, game.palbox_reader(me)
     end
@@ -108,9 +102,6 @@ local function step()
 end
 
 local function is_old() return not box or tick - box.at > (syncing and FRESH_TICKS_JOINED or FRESH_TICKS) end
-
--- Runs before a panel opens, so another panel can save its changes first.
-function P.before_open() end
 
 -- `text` is "" when the Palbox opens and nil when it closes. The box is read right away, so the first search is quick.
 function P.on_text(text)

@@ -1,4 +1,4 @@
-# Backs up the Palworld saves, then copies the mod into the installed UE4SS.
+# Backs up the Palworld saves, then copies every mod into the installed UE4SS.
 param([string]$Palworld)
 $ErrorActionPreference = "Stop"
 
@@ -29,8 +29,14 @@ if (Test-Path $saves) {
     Write-Host "No saves on this PC, so there is nothing to back up."
 }
 
-$target = "$(@($mods)[0])\Travel"
-New-Item -ItemType Directory -Force "$target\Scripts", "$target\data" | Out-Null
-Copy-Item "$root\mod\*" $target -Exclude "Scripts" -Force
-Copy-Item "$root\mod\Scripts\*.lua" "$target\Scripts" -Force
-Write-Host "Mod copied to $target"
+# In this repository, shared code is in its own folder. In a release, each mod already has it.
+foreach ($mod in Get-ChildItem $root -Directory | Where-Object { Test-Path "$($_.FullName)\mod\Scripts\main.lua" }) {
+    $name = $mod.Name.Substring(0, 1).ToUpper() + $mod.Name.Substring(1)
+    $target = "$(@($mods)[0])\$name"
+    New-Item -ItemType Directory -Force "$target\Scripts", "$target\data" | Out-Null
+    Remove-Item "$target\Scripts\*.lua"
+    Copy-Item "$($mod.FullName)\mod\*" $target -Exclude "Scripts" -Force
+    if (Test-Path "$root\shared") { Copy-Item "$root\shared\*.lua" "$target\Scripts" -Force }
+    Copy-Item "$($mod.FullName)\mod\Scripts\*.lua" "$target\Scripts" -Force
+    Write-Host "$name is installed."
+}
