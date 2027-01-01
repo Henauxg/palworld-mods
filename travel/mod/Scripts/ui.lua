@@ -1,0 +1,172 @@
+-- The travel list. It shows on the map while the player is in one of their bases, or when they opened the map from a
+-- travel point. It can also show in the inventory while they are in a base.
+local config = require("config")
+local game = require("game")
+local W = require("widgets")
+
+local U = {}
+
+local WINDOWS = {
+    inventory = {
+        class = "WBP_InventoryEquipment_C",
+        path = "/Game/Pal/Blueprint/UI/UserInterface/MainMenu/InventoryEquipment/WBP_InventoryEquipment.WBP_InventoryEquipment_C",
+    },
+    map = {
+        class = "WBP_Map_Base_C",
+        path = "/Game/Pal/Blueprint/UI/UserInterface/Map/WBP_Map_Base.WBP_Map_Base_C",
+        can_travel = function(window) return window["Can Fast Travel"] == true end,
+        is_respawn = function(window) return window["For Respawn"] == true end,
+    },
+}
+local ATTACH_TRIES, ATTACH_EVERY_TICKS, CHECK_EVERY_TICKS = 5, 3, 5
+
+local current_base, get_list, on_pick
+local tick, version = 0, 0
+local tries = {}              -- attempts left to add the panel, by window name
+local windows = {}            -- by path: { name = window name, shown = what the list was built for }
+
+local function root_of(window)
+    local tree = window.WidgetTree
+    local root = game.valid(tree) and tree.RootWidget
+    if game.valid(root) then return root, tree end
+end
+
+local function on_click(id)
+    local name, location_id = id:match("^(%a+)_(%x+)$")
+    if not name then return end
+    local anywhere = false
+    for _, state in pairs(windows) do
+        if state.name == name and state.shown and state.anywhere then anywhere = true end
+    end
+    on_pick(location_id, anywhere)
+end
+
+local function build(name, root, tree)
+    local kind = W.name_of(root:GetClass())
+    assert(kind == "CanvasPanel", "the " .. name .. " window has an unexpected layout: " .. kind)
+    W.hook_buttons(on_click)
+    local panel = W.create(tree, "SizeBox", "panel")
+    local slot = root:AddChildToCanvas(panel)
+    slot:SetAnchors({ Minimum = { X = 0.5, Y = 0.5 }, Maximum = { X = 0.5, Y = 0.5 } })
+    slot:SetPosition({ X = config[name].x, Y = config[name].y })
+    slot:SetAutoSize(true)
+    slot:SetZOrder(100)
+    panel:SetWidthOverride(config[name].width)
+    panel:SetVisibility(W.HIDDEN)
+    local back = W.create(tree, "Border", "backdrop")
+    panel:SetContent(back)
+    back:SetBrushColor({ R = 0.01, G = 0.015, B = 0.02, A = config.background })
+    back:SetPadding({ Left = 3, Top = 3, Right = 3, Bottom = 3 })
+    back:SetContent(W.create(tree, "VerticalBox", "column"))
+end
+
+local function add_buttons(name, tree, column, places)
+    for _, place in ipairs(places) do
+        W.add(column, W.button(tree, name .. "_" .. place.location_id, place.name, place.detail), 0, 0, 0, 4)
+    end
+end
+
+local function add_note(tree, column, text, color) W.add(column, W.text(tree, text, 9, color), 5, 0, 2, 6) end
+
+-- list: { bases, points, note }, or nil to hide the panel.
+local function render(name, panel, tree, list)
+    panel:SetVisibility(list and W.SHOWN or W.HIDDEN)
+    if not list then return end
+    local column = panel:GetChildAt(0):GetChildAt(0)
+    column:ClearChildren()
+    if list.note then add_note(tree, column, list.note, W.COLORS.problem) end
+    W.add(column, W.heading(tree, "Bases"), 0, 0, 0, 4)
+    add_buttons(name, tree, column, list.bases)
+    if #list.bases == 0 then add_note(tree, column, "No other base.", W.COLORS.dim) end
+    W.add(column, W.heading(tree, "Recent"), 0, 6, 0, 4)
+    if #list.points == 0 then
+        return add_note(tree, column, "Travel points you use on the map appear here.", W.COLORS.dim)
+    end
+    local box = W.create(tree, "SizeBox", "recent")
+    W.add(column, box, 0, 0, 0, 0)
+    box:SetMaxDesiredHeight(config.recent_height)
+    local scroll = W.create(tree, "ScrollBox", "scroll")
+    box:SetContent(scroll)
+    local rows = W.create(tree, "VerticalBox", "rows")
+    scroll:AddChild(rows)
+    add_buttons(name, tree, rows, list.points)
+end
+
+local function check(path, state)
+    local window = StaticFindObject(path)
+    if not game.valid(window) then
+        windows[path] = nil
+        return
+    end
+    if not window:IsVisible() then
+        state.shown = nil
+        return
+    end
+    local kind = WINDOWS[state.name]
+    local respawn = kind.is_respawn ~= nil and kind.is_respawn(window)
+    local anywhere = kind.can_travel ~= nil and kind.can_travel(window)
+    local wanted = table.concat({ version, tostring(respawn), tostring(anywhere), current_base() or "" }, " ")
+    if wanted == state.shown then return end
+    local root, tree = root_of(window)
+    local panel = root and W.child_of(root, "panel")
+    if not panel then return end
+    state.shown = wanted
+    state.anywhere = anywhere
+    render(state.name, panel, tree, not respawn and get_list(anywhere) or nil)
+end
+
+-- Blueprint templates live under /Game and are skipped.
+local function attach(name)
+    local found = false
+    for _, window in ipairs(FindAllOf(WINDOWS[name].class) or {}) do
+        if game.valid(window) and window:GetFullName():find("/Engine/Transient", 1, true) then
+            local root, tree = root_of(window)
+            if root then
+                found = true
+                if not W.child_of(root, "panel") then build(name, root, tree) end
+                local path = W.path_of(window)
+                windows[path] = windows[path] or { name = name }
+                check(path, windows[path])
+            end
+        end
+    end
+    return found
+end
+
+-- Draws the list again at the next check.
+function U.refresh() version = version + 1 end
+
+-- Closes the map the way the game does after a travel request.
+function U.close_map()
+    for path, state in pairs(windows) do
+        local window = state.name == "map" and StaticFindObject(path)
+        if game.valid(window) and window:IsVisible() then window:CloseMap() end
+    end
+end
+
+-- handlers.current_base() returns an id or nil, and runs often. handlers.list(anywhere) returns what to draw.
+-- handlers.pick(location_id, anywhere) runs on a click. `anywhere` means the player doesn't have to be in a base.
+function U.start(handlers)
+    current_base, get_list, on_pick = handlers.current_base, handlers.list, handlers.pick
+    for name, window in pairs(WINDOWS) do
+        if config[name].enabled then
+            NotifyOnNewObject(window.path, function() tries[name] = ATTACH_TRIES end)
+        end
+    end
+end
+
+function U.tick()
+    tick = tick + 1
+    W.check_hover()
+    if tick % ATTACH_EVERY_TICKS == 0 then
+        for name, left in pairs(tries) do
+            tries[name] = left > 1 and left - 1 or nil
+            if attach(name) then tries[name] = nil end
+        end
+    end
+    if tick % CHECK_EVERY_TICKS == 0 then
+        for path, state in pairs(windows) do check(path, state) end
+    end
+end
+
+return U
