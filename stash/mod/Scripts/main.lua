@@ -25,6 +25,10 @@ local SAVE_EDITS_TICKS = 10   -- wait for more clicks in the keep list before sa
 local COUNT_TICKS = 10        -- how often an open panel counts again
 local STOCK_TICKS = math.max(1, config.low_stock_seconds) * 1000 // TICK_MS
 local MOST_FOUND = 10
+local TIDY_ROUNDS = 4
+local BASES_IN_A_LINE, LONGEST_BASE_BUTTON = 4, 18
+local VISIT_TICKS, AWAY_TICKS, ARRIVE_TICKS = 20, 600, 30
+local FOOD = { Food = true, Meal = true, Dish = true, DishFood = true, CookedFood = true }    -- filter categories
 local HELLO_TICKS, HELLO_TRIES = 50, 10
 local OFFER_TICKS = 5
 local UNTIL_THEN = "Until then, buttons use chat."
@@ -40,6 +44,8 @@ local KEYS = {                -- { name in config.keys, command }
 
 local DATA = debug.getinfo(1, "S").source:gsub("^@", ""):gsub("[^/\\]*$", "") .. "../data/"
 
+local TRAVEL_NAMES = DATA .. "../../Travel/data/bases.txt"
+
 local tick = 0
 local requests = {}           -- { command, controller, name, panel, due }; keys, buttons and chat add to it, the game thread empties it
 local jobs = {}               -- running jobs by owner key
@@ -52,6 +58,7 @@ local inbox = {}              -- { controller, message, from_host } from the oth
 local hello = { tries = 0 }   -- { controller, tries, answered, problem }: whether the host's mod answers without chat
 local offer                   -- { version, shown }: a newer version the other PC has
 local told_version = {}       -- by player key: the other version they were told about
+local visits = {}             -- by player key: { base, left, due }, for restocking when they come home
 local warned = {}             -- what was low in each base at the last check, as { item = count }
 local last_extra = {}         -- what each requester chest had too much of in the last sweep, as text
 
@@ -99,7 +106,10 @@ local function report(player, answer)
     end
 end
 
-local function refuse(player, text) report(player, { style = "problem", summary = text }) end
+-- An automatic restock stays silent when it can't run.
+local function refuse(player, text)
+    if not player.automatic then report(player, { style = "problem", summary = text }) end
+end
 
 local function has_tag(name, tag)
     return name:lower():find(tag:lower(), 1, true) ~= nil
@@ -171,8 +181,13 @@ local function load_ranges(path)
     return ranges
 end
 
--- { item = count } of the amounts below which a base's stock is low.
-local function load_amounts(base) return (planner.limits(load_ranges(amounts_path(base)) or {})) end
+local function feed_path(base) return DATA .. "feed_" .. base .. ".txt" end
+local function auto_path(player) return DATA .. "auto_" .. player.key .. ".txt" end
+
+-- { item = count } from a file with the amounts to warn below, or to keep in each feed box.
+local function load_amounts(path) return (planner.limits(load_ranges(path) or {})) end
+
+local function restocks_at_home(player) return (keep_lists.read(auto_path(player)) or ""):match("%a+") == "on" end
 
 local function load_keep(player)
     local keep = load_ranges(keep_path(player))
@@ -194,9 +209,7 @@ local function read_bag(player)
     return slots
 end
 
-local function base_chests(player, wanted)
-    local base = game.base_of(player)
-    if not base then return nil end
+local function chests_in(player, base, wanted)
     local found = {}
     for _, chest in ipairs(game.chests(player.pawn)) do
         if chest.base == base and wanted(chest) and not game.locked_for(chest, player) and game.open(chest) then
@@ -204,6 +217,12 @@ local function base_chests(player, wanted)
         end
     end
     return found
+end
+
+-- The chests of the base the player is in, or nil. Every move uses this or storage_near, so it stays in one base.
+local function base_chests(player, wanted)
+    local base = game.base_of(player)
+    return base and chests_in(player, base, wanted)
 end
 
 local function start(owner, controller, moves, finish)
@@ -214,7 +233,7 @@ local commands = {}
 local PANELS = {}             -- side panels by command: { open, count, save, host_only }
 local sends_open_chest = { list = true, chest = true, request = true, add = true, onlyitems = true, onlytypes = true,
     acceptall = true, storage = true, input = true, requester = true }
-local takes_text = { keep = true, use = true, find = true, warn = true }
+local takes_text = { keep = true, use = true, find = true, warn = true, stockof = true, feed = true, auto = true }
 for command in pairs(sends_open_chest) do takes_text[command] = true end
 
 local function showing(player, kind)
@@ -226,7 +245,8 @@ end
 local function reopen(player, kind)
     if not showing(player, kind) then return end
     player.again = true
-    PANELS[kind].open(player, (player.client and views[player.key] or side).window)
+    local shown = player.client and views[player.key] or side
+    PANELS[kind].open(player, shown.window, shown.base)
 end
 
 -- Stores what is above the list's maximums, then calls finish(stored, left), where left had no chest.
@@ -280,6 +300,7 @@ function commands.restock(player)
     if not keep then return refuse_without_list(player) end
     store_extra(player, keep, function(stored, left)
         take_missing(player, keep, function(taken, missing)
+            if player.automatic and stored == 0 and taken == 0 then return end
             report_moves(player, stored .. " items stored, " .. taken .. " taken", left, missing)
         end)
     end)
@@ -654,14 +675,20 @@ function commands.storage(player, name) name_chest(player, name, config.storage_
 function commands.input(player, name) name_chest(player, name, config.input_tag) end
 function commands.requester(player, name) name_chest(player, name, config.requester_tag) end
 
--- What the chests that `wanted` accepts hold, as in stock.where, and how many chests there are. nil outside the base.
-local function stock_in(player, wanted)
-    local chests = base_chests(player, wanted)
-    if not chests then return nil end
-    return stock.where(chests, function(chest)
-        local name = stock.without_tags(chest.name, TAGS)
-        return name ~= "" and name or chest.name ~= "" and chest.name or "unnamed chest"
-    end), #chests
+-- The player's bases as { id, name, here }. The names come from the Travel mod when it is installed.
+local function named_bases(player)
+    local bases, here, named = game.own_bases(player), game.base_of(player), {}
+    for id, name in (keep_lists.read(TRAVEL_NAMES) or ""):gmatch("(%x+)%s*=%s*([^\r\n]+)") do named[id] = name end
+    for i, base in ipairs(bases) do
+        base.here = base.id == here
+        base.name = named[base.id] or base.name ~= "" and base.name or "Base " .. i
+    end
+    return bases
+end
+
+local function label_of(chest)
+    local name = stock.without_tags(chest.name, TAGS)
+    return name ~= "" and name or chest.name ~= "" and chest.name or "unnamed chest"
 end
 
 local function stock_totals(found)
@@ -674,23 +701,46 @@ local function below(totals, amounts)
     return function(name, _, item) return name .. " " .. (totals[item] or 0) .. "/" .. amounts[item] end
 end
 
-function commands.stock(player)
-    local found, chests = stock_in(player, is_storage)
-    if not found then return refuse(player, "You are not in your base.") end
-    local totals, amounts = stock_totals(found), load_amounts(game.base_of(player))
+local function tell_stock(player, base, name)
+    local chests = chests_in(player, base, is_storage)
+    local totals, amounts = stock_totals(stock.where(chests, label_of)), load_amounts(amounts_path(base))
     local sections = {}
     add_items(sections, "missing", "Low", parts_of(player, (planner.compare(totals, amounts)), below(totals, amounts)))
     add_items(sections, "ok", "In storage", parts_of(player, totals))
-    report(player, { style = "title", summary = kinds(totals) .. " in " .. chests .. " " .. config.storage_tag .. " chests",
-        sections = sections, block = true })
+    report(player, { style = "title", summary = kinds(totals) .. " in " .. #chests .. " " .. config.storage_tag .. " chests",
+        sections = sections, block = true, subject = name })
 end
 
+function commands.stock(player)
+    local base = game.base_of(player)
+    if not base then return refuse(player, "You are not in your base. Type " .. config.chat_prefix .. "stockof to see your bases.") end
+    tell_stock(player, base)
+end
+
+-- `text` is a base's number in the list of bases.
+function commands.stockof(player, text)
+    local bases, names = named_bases(player), {}
+    for i, base in ipairs(bases) do names[i] = i .. " " .. base.name end
+    local base = bases[tonumber(text) or 0]
+    if not base then
+        return refuse(player, "Type " .. config.chat_prefix .. "stockof and a number: " .. table.concat(names, ", ") .. ".")
+    end
+    if player.panel and showing(player, "stock") then return PANELS.stock.open(player, player.panel, base.id) end
+    tell_stock(player, base.id, base.name)
+end
+
+-- Looks in every base. Places in another base start with its name.
 function commands.find(player, text)
     if text == "" then return refuse(player, "Type " .. config.chat_prefix .. "find and part of an item's name.") end
-    local found = stock_in(player, any)
-    if not found then return refuse(player, "You are not in your base.") end
+    local chests = {}
+    for _, base in ipairs(named_bases(player)) do
+        for _, chest in ipairs(chests_in(player, base.id, any)) do
+            chest.label = (base.here and "" or base.name .. ": ") .. label_of(chest)
+            chests[#chests + 1] = chest
+        end
+    end
     local sections = {}
-    for item, entry in pairs(found) do
+    for item, entry in pairs(stock.where(chests, function(chest) return chest.label end)) do
         local name = game.item_name(player.pawn, item)
         if name:lower():find(text:lower(), 1, true) then
             local places = {}
@@ -698,7 +748,7 @@ function commands.find(player, text)
             sections[#sections + 1] = { style = "ok", text = name .. " x" .. entry.total, items = places }
         end
     end
-    if #sections == 0 then return refuse(player, "No chest here holds '" .. text .. "'.") end
+    if #sections == 0 then return refuse(player, "No chest in your bases holds '" .. text .. "'.") end
     table.sort(sections, function(a, b) return a.text < b.text end)
     local more = #sections - MOST_FOUND
     for _ = 1, more do table.remove(sections) end
@@ -706,28 +756,112 @@ function commands.find(player, text)
         subject = text .. (more > 0 and " (" .. more .. " more)" or "") })
 end
 
--- `text` is "wood 200" or "wood off".
-function commands.warn(player, text)
+-- Changes one item's amount in a file. `text` is "wood 200" or "wood off", and `known` has the items it can name.
+-- Returns the item and its amount, or nil after telling the player why not.
+local function change_amount(player, text, path, known, missing)
     local name, amount = text:match("^(.-)%s+(%d+)$")
     if not name then name = text:match("^(.-)%s+[oO][fF][fF]$") end
     if not name or amount and #amount > 9 then
-        local example = config.chat_prefix .. "warn wood "
+        local example = config.chat_prefix .. player.command .. " " .. (player.command == "feed" and "berries " or "wood ")
         return refuse(player, "Type " .. example .. "200 or " .. example .. "off.")
     end
-    local found = stock_in(player, is_storage)
-    if not found then return refuse(player, "You are not in your base.") end
-    local base = game.base_of(player)
-    local amounts = load_amounts(base)
-    for item in pairs(amounts) do found[item] = found[item] or true end
-    local item, problem = find_item(player, name, found, "No " .. config.storage_tag .. " chest here holds")
+    local amounts = load_amounts(path)
+    for item in pairs(amounts) do known[item] = known[item] or true end
+    local item, problem = find_item(player, name, known, missing)
     if not item then return refuse(player, problem) end
     amount = math.tointeger(tonumber(amount or 0))
     amounts[item] = amount > 0 and amount or nil
-    local ok, trouble = keep_lists.save(amounts_path(base), planner.exactly(amounts))
+    local ok, trouble = keep_lists.save(path, planner.exactly(amounts))
     if not ok then return refuse(player, "Could not save the amount: " .. tostring(trouble)) end
+    return item, amount
+end
+
+function commands.warn(player, text)
+    local base = game.base_of(player)
+    if not base then return refuse(player, "You are not in your base.") end
+    local item, amount = change_amount(player, text, amounts_path(base),
+        stock.where(chests_in(player, base, is_storage), label_of), "No " .. config.storage_tag .. " chest here holds")
+    if not item then return end
     report(player, { style = "good", summary = game.item_name(player.pawn, item)
         .. (amount > 0 and " warns below " .. amount or " doesn't warn any more") })
     reopen(player, "stock")
+end
+
+local function is_food(player, item)
+    for _, category in ipairs(game.categories_of(player.pawn, item)) do
+        if FOOD[category] then return true end
+    end
+    return false
+end
+
+-- The opened feed boxes of a base.
+local function feed_boxes_in(player, base)
+    local found = {}
+    for _, box in ipairs(game.feed_boxes(player.pawn)) do
+        if box.base == base and game.open(box) then found[#found + 1] = box end
+    end
+    return found
+end
+
+-- The food in a base's storage and feed boxes as two { item = count }.
+local function food_in(player, base)
+    local stored = stock_totals(stock.where(chests_in(player, base, is_storage), label_of))
+    local boxes = feed_boxes_in(player, base)
+    for item in pairs(stored) do if not is_food(player, item) then stored[item] = nil end end
+    return stored, stock_totals(stock.where(boxes, label_of)), #boxes
+end
+
+-- Without text, tells what the feed boxes are kept at.
+function commands.feed(player, text)
+    local base = game.base_of(player)
+    if not base then return refuse(player, "You are not in your base.") end
+    if text == "" then
+        local sections, amounts = {}, load_amounts(feed_path(base))
+        local _, boxed, count = food_in(player, base)
+        add_items(sections, "ok", "In each box", parts_of(player, amounts))
+        add_items(sections, "ok", "In all boxes", parts_of(player, boxed))
+        return report(player, { style = "title", summary = count .. " feed boxes", sections = sections, block = true })
+    end
+    local item, amount = change_amount(player, text, feed_path(base), (food_in(player, base)),
+        "No " .. config.storage_tag .. " chest here holds food called")
+    if not item then return end
+    report(player, { style = "good", summary = amount > 0 and amount .. " " .. game.item_name(player.pawn, item) .. " in each feed box"
+        or game.item_name(player.pawn, item) .. " doesn't go to feed boxes any more" })
+    reopen(player, "feed")
+end
+
+function commands.auto(player, text)
+    local on = not restocks_at_home(player)
+    if text:lower() == "on" or text:lower() == "off" then on = text:lower() == "on" end
+    local ok, problem = keep_lists.write(auto_path(player), on and "on\n" or "off\n")
+    if not ok then return refuse(player, "Could not save it: " .. tostring(problem)) end
+    report(player, { style = "good", summary = on and "on" or "off" })
+    reopen(player, "edit")
+end
+
+-- Each round plans again with what the game really did, and uses the slots the round before made free.
+function commands.tidy(player)
+    local first
+    local function round(number)
+        local chests = base_chests(player, is_storage)
+        if not chests then return refuse(player, "You are not in your base.") end
+        local held = {}
+        for _, chest in ipairs(chests) do held[chest.key] = planner.totals(chest.slots) end
+        first = first or held
+        local moves, stuck = planner.tidy(chests, function(item) return game.categories_of(player.pawn, item) end)
+        if #moves > 0 and number <= TIDY_ROUNDS then
+            return start(player.key, player.controller, moves, function() round(number + 1) end)
+        end
+        local moved, sections = 0, {}
+        for key, counts in pairs(first) do
+            for item, count in pairs(counts) do moved = moved + math.max(0, count - (held[key] and held[key][item] or 0)) end
+        end
+        add_items(sections, "missing", "No chest for", parts_of(player, stuck))
+        report(player, { style = "good", summary = moved > 0 and moved .. " items moved to a better chest"
+            or #moves > 0 and "the game did not move anything" or "everything is in the best chest already", sections = sections })
+        reopen(player, "stock")
+    end
+    round(1)
 end
 
 -- Reports what the mod sees. Moves nothing.
@@ -774,6 +908,20 @@ local function queue_sweep(player)
             waiting[#waiting + 1] = chest
         end
     end
+    local amounts = {}
+    for _, box in ipairs(game.feed_boxes(player.pawn)) do
+        amounts[box.base] = amounts[box.base] or load_amounts(feed_path(box.base))
+        if next(amounts[box.base]) and tick >= (paused_until[box.key] or 0) then waiting[#waiting + 1] = box end
+    end
+end
+
+-- What to keep in a feed box: the base's amounts of the food its filter accepts.
+local function wanted_in_box(player, box)
+    local wanted = load_amounts(feed_path(box.base))
+    for item in pairs(wanted) do
+        if not planner.accepts(box, item, game.categories_of(player.pawn, item)) then wanted[item] = nil end
+    end
+    return planner.exactly(wanted)
 end
 
 local function storage_near(player, chest)
@@ -803,21 +951,22 @@ end
 -- Plans one chest at a time, so each plan sees the result of the previous one.
 local function serve(player, chest)
     if game.locked_for(chest, player) or not game.open(chest) then return end
-    local requester = kind(chest) == "requester"
+    local requester = not chest.feed and kind(chest) == "requester"
     local wanted = {}
     if requester then wanted = load_ranges(request_path(chest)) end
+    if chest.feed then wanted = wanted_in_box(player, chest) end
     if not wanted then return end
     local least, most = planner.limits(wanted)
     local before, moves = sum(chest.slots), {}
-    if not requester and before == 0 then return end
+    if not requester and not chest.feed and before == 0 then return end
     local storage = storage_near(player, chest)
-    local emptying = not requester or has_settled_extra(chest, least, most)
+    local emptying = not chest.feed and (not requester or has_settled_extra(chest, least, most))
     if emptying then
         moves = planner.deposit(chest.slots, storage, most, function(item)
             return game.categories_of(player.pawn, item)
         end)
     end
-    if requester and #moves == 0 then
+    if (requester or chest.feed) and #moves == 0 then
         emptying = false
         moves = planner.refill(chest.slots, storage, least)
     end
@@ -826,7 +975,7 @@ local function serve(player, chest)
     start(AUTOMATION, player.controller, moves, function()
         if not game.open(chest) or sum(chest.slots) == before then
             paused_until[chest.key] = tick + PAUSE_TICKS
-            game.log("'" .. chest.name .. "' did not change; trying again later")
+            game.log("'" .. (chest.feed and "feed box" or chest.name) .. "' did not change; trying again later")
         elseif requester and emptying then
             waiting[#waiting + 1] = chest    -- its missing items may fit now
         end
@@ -906,16 +1055,16 @@ local function range_rows(player, ranges, have)
     return sorted_rows(rows)
 end
 
--- details: { path, list, container }, for the panels that need them.
+-- details: { path, list, container, base }, for the panels that need them.
 local function show_panel(player, kind, window, content, details)
     if player.client then
-        views[player.key] = { kind = kind, window = window, path = details.path }
+        views[player.key] = { kind = kind, window = window, path = details.path, base = details.base }
         return send_to_player(player, { type = "open", kind = kind, window = window, content = content,
             container = details.container, again = player.again == true })
     end
     side = { kind = kind, window = window, key = player.key, controller = player.controller, remote = player.remote,
         rows = content.rows or {}, changed = {}, live = true, path = details.path, list = details.list,
-        container = details.container }
+        container = details.container, base = details.base }
     ui.open_panel(window, content)
 end
 
@@ -932,6 +1081,9 @@ local function open_keep_list(player, window)
     lines[#lines + 1] = { style = "text", text = #rows > 0
         and "Auto-refill goes up to Min. Auto-deposit stores what is above Max."
         or "This list is empty. Click Add what I carry to fill it." }
+    local auto = restocks_at_home(player)
+    lines[#lines + 1] = { buttons = { { command = "auto", active = auto and not player.remote,
+        text = labels.auto .. ": " .. (player.remote and "switch" or auto and "on" or "off") } } }
     show_panel(player, "edit", window, {
         title = labels.edit .. ": " .. name,
         buttons = { { command = "keep", text = "Add what I carry" }, { command = "close" } },
@@ -994,11 +1146,16 @@ local function open_setup(player, window)
         { path = chest and request_path(chest), container = container })
 end
 
-local function open_stock(player, window)
-    local found, chests = stock_in(player, is_storage)
-    if not found then return add_text(player, window, "You are not in your base.", "problem") end
-    local base = game.base_of(player)
-    local rows, amounts = {}, load_amounts(base)
+-- Without `base`, shows the base the player is in, or their first one.
+local function open_stock(player, window, base)
+    local bases, current = named_bases(player), nil
+    for _, entry in ipairs(bases) do
+        if entry.id == base or not base and entry.here then current = entry end
+    end
+    current = current or bases[1]
+    if not current then return add_text(player, window, "You have no base.", "problem") end
+    local chests, rows, lines = chests_in(player, current.id, is_storage), {}, {}
+    local found, amounts = stock.where(chests, label_of), load_amounts(amounts_path(current.id))
     for item in pairs(amounts) do found[item] = found[item] or { total = 0, places = {} } end
     for item, entry in pairs(found) do
         local places = {}
@@ -1006,10 +1163,38 @@ local function open_stock(player, window)
         rows[#rows + 1] = { item = item, name = game.item_name(player.pawn, item), have = entry.total,
             where = table.concat(places, ", "), warn = amounts[item] }
     end
-    show_panel(player, "stock", window, { title = labels.stock, buttons = { { command = "close" } }, lines = {
-        { style = "text", text = #rows .. " kinds of items in " .. chests .. " " .. config.storage_tag
-            .. " chests. A message tells you when one drops below its Warn below amount." },
-    }, layout = "stock", rows = sorted_rows(rows), headings = { have = "Total" } }, { path = amounts_path(base) })
+    for i, entry in ipairs(#bases > 1 and bases or {}) do
+        if i % BASES_IN_A_LINE == 1 then lines[#lines + 1] = { buttons = {} } end
+        table.insert(lines[#lines].buttons, { command = "stockof", arg = i, active = entry == current,
+            text = stock.cut(entry.name, LONGEST_BASE_BUTTON) })
+    end
+    if current.here then lines[#lines + 1] = { buttons = { { command = "tidy" }, { command = "feed" } } } end
+    lines[#lines + 1] = { style = "text", text = #rows .. " kinds of items in " .. #chests .. " " .. config.storage_tag
+        .. " chests. A message tells you when one drops below its Warn below amount." }
+    show_panel(player, "stock", window, { title = labels.stock .. ": " .. current.name, buttons = { { command = "close" } },
+        lines = lines, layout = "stock", rows = sorted_rows(rows), headings = { have = "Total" } },
+        { path = amounts_path(current.id), base = current.id })
+end
+
+local function open_feed(player, window)
+    local base = game.base_of(player)
+    if not base then return add_text(player, window, "You are not in your base.", "problem") end
+    local stored, boxed, count = food_in(player, base)
+    local amounts, rows, seen = load_amounts(feed_path(base)), {}, {}
+    for _, counts in ipairs({ stored, boxed, amounts }) do
+        for item in pairs(counts) do
+            if not seen[item] then
+                seen[item] = true
+                rows[#rows + 1] = { item = item, name = game.item_name(player.pawn, item), have = boxed[item] or 0,
+                    where = (stored[item] or 0) .. " in " .. config.storage_tag .. " chests", warn = amounts[item] }
+            end
+        end
+    end
+    show_panel(player, "feed", window, { title = labels.feed, buttons = { { command = "close" } }, lines = {
+        { style = "text", text = count .. " feed boxes in this base. Each one is filled from the " .. config.storage_tag
+            .. " chests up to In each box. Nothing is taken out of them." },
+    }, layout = "stock", rows = sorted_rows(rows), headings = { have = "In boxes", where = "In storage", warn = "In each box" } },
+        { path = feed_path(base), base = base })
 end
 
 local function count_chest(player)
@@ -1023,6 +1208,7 @@ end
 PANELS.edit = { open = open_keep_list, save = save_ranges, count = function(player) return planner.totals(read_bag(player)) end }
 PANELS.setup = { open = open_setup, save = save_ranges, count = count_chest }
 PANELS.stock = { open = open_stock, save = save_amounts, host_only = true }
+PANELS.feed = { open = open_feed, save = save_amounts, host_only = true }
 
 -- Updates the counts. Rows keep their place, so a button never moves away from the mouse.
 local function update_panel()
@@ -1053,6 +1239,34 @@ local function on_row(action, index)
     ui.show_rows({ [index] = row })
 end
 
+-- Restocks the players who want it when they come home: from another base, or after a while outside.
+local function check_arrivals(host)
+    for _, controller in ipairs(game.controllers(host)) do
+        local player = game.player(controller)
+        if player then
+            local base = game.base_of(player)
+            local visit = visits[player.key]
+            if not visit then
+                visit = { base = base, left = not base and tick or nil }
+                visits[player.key] = visit
+            end
+            if not base then
+                visit.left, visit.due = visit.left or tick, nil
+            else
+                if base ~= visit.base or visit.left and tick - visit.left >= AWAY_TICKS then visit.due = tick + ARRIVE_TICKS end
+                visit.base, visit.left = base, nil
+                if visit.due and tick >= visit.due and not jobs[player.key] then
+                    visit.due = nil
+                    if restocks_at_home(player) and load_keep(player) then
+                        player.command, player.automatic = "restock", true
+                        commands.restock(player)
+                    end
+                end
+            end
+        end
+    end
+end
+
 -- Tells the host when the stock of a base drops below an amount, once until it recovers.
 local function check_stock(player)
     local by_base = {}
@@ -1063,7 +1277,7 @@ local function check_stock(player)
         end
     end
     for base, chests in pairs(by_base) do
-        local amounts, readable = load_amounts(base), true
+        local amounts, readable = load_amounts(amounts_path(base)), true
         for _, chest in ipairs(next(amounts) and chests or {}) do readable = readable and game.open(chest) end
         if next(amounts) and readable then
             local totals = stock_totals(stock.where(chests, function() return "" end))
@@ -1335,13 +1549,21 @@ local function on_tick()
     local sweep_due = config.automation and tick % SWEEP_TICKS == 0
     local serve_due = #waiting > 0 and not jobs[AUTOMATION]
     if config.bigger_chests and tick % RESIZE_TICKS == 0 then game.resize_chests(config.chest_slots) end
+    local visit_due = tick % VISIT_TICKS == 0
     local stock_due = tick % STOCK_TICKS == STOCK_TICKS // 2
-    if not (sweep_due or serve_due or stock_due) then return end
+    if not (sweep_due or serve_due or stock_due or visit_due) then return end
     local player = host_player()
     if not player then return end
     if sweep_due and #waiting == 0 then queue_sweep(player) end
     if serve_due then serve(player, table.remove(waiting, 1)) end
     if stock_due then check_stock(player) end
+    if visit_due and not visits.broken then
+        local ok, problem = pcall(check_arrivals, player)
+        if not ok then
+            visits.broken = true
+            game.log("can't restock players when they come home: " .. tostring(problem))
+        end
+    end
 end
 
 local function bind(key, command)

@@ -27,7 +27,11 @@ Run step 3 again after every change to the mod.
 | F5 | `!request` | Make the open `[R]` chest request what it holds now |
 | | `!add` | Add the items the open `[R]` chest holds to its list. Items already in the list keep their numbers |
 | | `!stock` | Show what the `[S]` chests hold |
-| | `!find wood` | Show which chests hold an item, and how many |
+| | `!stockof 2` | The same for another base. Without a number, it lists the bases |
+| | `!find wood` | Show which chests hold an item, and how many, in all your bases |
+| | `!tidy` | Move items that are in an `[S]` chest to the `[S]` chest that suits them best |
+| | `!feed berries 50` | Keep 50 berries in each feed box of the base. `off` removes it. Without an item, it shows the list |
+| | `!auto` | Turn restocking when you get home on or off |
 | | `!warn wood 200` | Send a message when the `[S]` chests hold less than 200 wood. `off` removes it |
 | | `!storage` | Rename the open chest to `[S]` and what it holds |
 | | `!input` | The same with `[IN]` |
@@ -49,6 +53,15 @@ The buttons at the top of the panel switch between keep lists. Every action uses
 
 "Base stock" opens a panel with everything in the base's `[S]` chests: the total, the chests that hold it, and an amount to warn below. The host gets one message when an item drops below its amount, and another only after it recovered. The mod checks once a minute, for every base.
 
+With several bases, the buttons at the top of Base stock show the others. They take their names from the Travel mod. In the base you are in, the panel has two more buttons:
+
+- **Tidy storage** moves items that are already in an `[S]` chest to the one that suits them best: first a chest set to exactly that item, then the one with the narrowest filter, then the one that holds the most of it.
+- **Feed boxes** sets how much of each food every feed box in the base holds. The boxes are filled from the `[S]` chests every 10 seconds. Their own filter applies, and nothing is taken out of them.
+
+"Restock when I get home", at the bottom of the keep list panel, runs Restock by itself when you arrive in one of your bases from another base, or after at least a minute outside. It is off until you turn it on, and each player has their own setting.
+
+Every base is separate. The mod never moves items from one base to another.
+
 "Chest setup" in the chest window opens a panel for the open chest:
 
 - **Name** renames the chest to `[S]`, `[IN]` or `[R]` and what it holds. Up to three kinds of items give their names. More give their one or two most common types. An empty chest keeps its own text.
@@ -63,7 +76,7 @@ The inventory and chest windows have buttons for these actions, with their keys.
 
 A player who joins the host can install the mod too, and then gets the same buttons and panels. The host's mod does the work and keeps all the lists. The two mods talk directly, without chat.
 
-Both need the same version, shown in the log as "loaded 1.2.0". When the versions differ, both players get a chat message when one joins. The player with the older version is also asked to update, the next time they open a chest or their inventory. "Update" opens a window that downloads that version from this repository's GitHub releases and installs both mods. Nothing is downloaded without that click. Lists and settings stay.
+Both need the same version, shown in the log as "loaded 1.3.0". When the versions differ, both players get a chat message when one joins. The player with the older version is also asked to update, the next time they open a chest or their inventory. "Update" opens a window that downloads that version from this repository's GitHub releases and installs both mods. Nothing is downloaded without that click. Lists and settings stay.
 
 When the versions differ, or the host's mod doesn't answer in the first minute, the buttons send chat commands instead. Base stock then answers in chat, Chest setup has no `[R]` list, and that PC keeps its own copy of the keep lists. The log says "the host's mod answers without chat" when the direct way works. The host's own log says it too, because the host checks it with itself.
 
@@ -78,7 +91,7 @@ An `[R]` chest without a saved list is left alone. So is one the host has open. 
 
 Deposit, refill and keep lists ignore gold. Set `ignore_gold = false` to include it.
 
-Keep lists, request lists and stock amounts are text files in the installed mod's `data` folder. Edits apply on the next key press.
+Keep lists, request lists, stock amounts and feed box amounts are text files in the installed mod's `data` folder. Edits apply on the next key press.
 
 All settings are listed in `mod/Scripts/defaults.lua`. To change some, create `data\config.lua` in the installed mod's folder with only those settings. Updates never touch that file. For example:
 

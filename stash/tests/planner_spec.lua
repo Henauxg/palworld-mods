@@ -97,6 +97,19 @@ function T.editor_clicks_keep_min_below_max()
     P.edit(row, "nomax") assert(row.max == 150)
     P.edit(row, "drop") assert(row.dropped) P.edit(row, "drop") assert(not row.dropped)
 end
+function T.tidy_prefers_exact_then_narrow_then_fullest()
+    local function s(item, count) return { item = item, count = count or 0, max = 100 } end
+    local function chest(key, extra, ...) return { key = key, individual = extra.individual or false, allowed = extra.allowed or {}, off = extra.off or {}, slots = { ... } } end
+    local function cats() return { "Ore" } end
+    local function plan(...) local moves, stuck = P.tidy({ ... }, cats) local t = {} for i, m in ipairs(moves) do t[i] = m.item .. m.count .. m.chest.key end return table.concat(t, " "), stuck end
+    assert(plan(chest("a", {}, s("Iron", 9)), chest("b", { off = { Food = true } }, s()), chest("c", { individual = true, allowed = { Iron = true } }, s())) == "Iron9c")
+    assert(plan(chest("a", {}, s("Iron", 9)), chest("b", { off = { Food = true } }, s())) == "Iron9b")
+    assert(plan(chest("a", {}, s("Iron", 9), s()), chest("b", {}, s("Iron", 20))) == "Iron9b", "the fuller chest keeps it")
+    assert(plan(chest("b", {}, s("Iron", 20))) == "")
+    local moves, stuck = plan(chest("a", { off = { Ore = true } }, s("Iron", 90)), chest("b", {}, s("Iron", 60)))
+    assert(moves == "Iron40b" and stuck.Iron == 50, moves)
+    assert(plan(chest("a", {}, s("Coal", 50), s("Iron", 60)), chest("b", { off = { Food = true } }, s("Iron", 100), s())) == "Coal50b", "a slot made free waits for the next plan")
+end
 function T.warning_amounts_go_in_round_steps()
     local row, seen = {}, {}
     for i = 1, 4 do P.edit(row, "warnup") seen[i] = row.warn end

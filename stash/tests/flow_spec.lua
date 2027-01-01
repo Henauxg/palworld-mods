@@ -24,6 +24,17 @@ local function boot(opts)
             return out
         end,
         open = function(c) c.container = c.key c.slots, c.off, c.allowed, c.individual = copy(c.real.slots), c.real.off or {}, c.real.allowed or {}, c.real.individual == true return true end,
+        feed_boxes = function()
+            local out = {}
+            for i, c in ipairs(w.boxes or {}) do out[i] = { key = c.key, name = "", feed = true, base = c.base or "base", real = c } end
+            return out
+        end,
+        own_bases = function()
+            local out = {}
+            for i, b in ipairs(w.bases or { { id = "base", name = "" } }) do out[i] = { id = b.id, name = b.name } end
+            return out
+        end,
+        controllers = function() return w.online or { host } end,
         container_of = function(c) return c.key end,
         accept_items = function(_, c, items) w.asked = "items " .. table.concat(items, ",")
             if w.broken then return end
@@ -40,7 +51,7 @@ local function boot(opts)
         locked_for = function(c) return c.real.locked == true end,
         item_name = function(_, item) return item end,
         open_container = function(p) return p.controller == host and w.window or nil end,
-        base_of = function() return w.in_base and (w.base or "base") or nil end, categories_of = function() return { "Any" } end,
+        base_of = function() return w.in_base and (w.base or "base") or nil end, categories_of = function(_, item) return { w.types and w.types[item] or "Any" } end,
         move = function(_, m)
             if w.broken then return true end
             local from, to = m.from.object, m.to.object
@@ -423,7 +434,7 @@ end
 function T.linked_pc_shows_the_hosts_panels()
     local host, pc = two_pcs()
     pc.ask("stock", "inventory")
-    assert(pc.content.title == "Base stock" and #pc.rows == 1 and pc.rows[1].have == 90 and not host.rows and #pc.sent == 0)
+    assert(pc.content.title == "Base stock: Base 1" and #pc.rows == 1 and pc.rows[1].have == 90 and not host.rows and #pc.sent == 0)
     pc.row("warnup", 1) pc.run() host.run(2) pc.run(2)
     assert(pc.panel[#pc.panel] == "good=Saved" and host.list_file("stock_base") == "Wood = 10;", pc.panel[#pc.panel])
     pc.ask("stock", "inventory") assert(pc.rows == nil, "the same button closes it")
@@ -566,7 +577,7 @@ function T.each_keep_list_is_separate()
     local w = boot({ bag = { slot(0, "Wood", 50) }, chests = { { key = "a", name = "[S]", slots = { slot(0) } } } })
     w.press("F8") w.click("edit")
     assert(w.content.title == "Keep list: Default" and #w.rows == 1)
-    assert(panel_buttons(w) == "use:Default|use:Exploring|use:Boss fight|use:Building" and w.content.lines[1].buttons[1].active)
+    assert(panel_buttons(w) == "use:Default|use:Exploring|use:Boss fight|use:Building|auto:Restock when I get home: off" and w.content.lines[1].buttons[1].active)
     w.row("minup", 1) w.click("use", "chest", 3)
     assert(w.content.title == "Keep list: Boss fight" and #w.rows == 0 and w.list("host") == "Wood = 60;", "edits go to the list they were made in")
     assert(w.last():find("Boss fight, which is still empty"), w.last())
@@ -609,13 +620,101 @@ function T.stock_panel_shows_totals_and_places()
     w.type(w.friend, "!stock")
     assert(w.last():find("Low: Wood 80/200\nIn storage: Stone x7, Wood x80\n", 1, true), w.last())
     w.host = false w.click("stock") assert(w.sent[1] == "!stock")
-    w.host, w.in_base = true, false w.click("stock") assert(w.panel[#w.panel]:find("not in your base"))
+    w.host, w.in_base = true, false w.type(w.friend, "!stock") assert(w.last():find("not in your base"))
+    w.bases = {} w.click("stock") assert(w.panel[#w.panel]:find("You have no base"))
+end
+local function two_bases()
+    local w = stock_world()
+    w.bases = { { id = "base", name = "" }, { id = "FAR", name = "Mine" } }
+    w.chests[4] = { key = "f", base = "FAR", name = "[S] ore", slots = { slot(0, "Ore", 70), slot(1, "Wood", 9), slot(2) } }
+    w.chests[5] = { key = "g", base = "FAR", name = "[R] far", slots = { slot(0), slot(1) } }
+    return w
+end
+function T.stock_panel_shows_every_base()
+    local w = two_bases()
+    w.click("stock") assert(w.content.title == "Base stock: Base 1" and #w.rows == 2)
+    assert(panel_buttons(w) == "stockof:Base 1|stockof:Mine|tidy|feed", panel_buttons(w))
+    w.click("stockof", "chest", 2)
+    assert(w.content.title == "Base stock: Mine" and #w.rows == 2 and panel_buttons(w) == "stockof:Base 1|stockof:Mine", "only the base you are in can be tidied")
+    w.row("warnup", 1) w.run() assert(w.list_file("stock_FAR") == "Ore = 10;" and not w.list_file("stock_base"), w.list_file("stock_FAR"))
+    w.in_base = false w.click("stock") w.click("stock") assert(w.content.title == "Base stock: Base 1", "works outside the bases too")
+    w.type(w.friend, "!stockof 2") assert(w.last():find("Mine") and w.last():find("Ore x70"), w.last())
+    w.type(w.friend, "!stockof") assert(w.last():find("1 Base 1, 2 Mine"), w.last())
+    w.in_base = true w.type(w.friend, "!find wood")
+    assert(w.last():find("50 in mats, 30 in [S], 9 in Mine: ore", 1, true), w.last())
+end
+function T.every_move_stays_in_one_base()
+    local w = two_bases()
+    w.bag = { slot(0, "Ore", 50), slot(1, "Stone", 1), slot(2) }
+    w.press("F8") w.bag[1].count = 20 w.press("F7") assert(w.bag[1].count == 20 and w.last():find("Not in storage: Ore x30"), w.last())
+    w.bag[1].count = 60 w.chests[2].slots[2] = slot(1) w.press("F6") assert(w.chests[4].slots[1].count == 70 and w.chests[2].slots[2].count == 10)
+    w.chests[1].slots[3] = slot(2) w.chests[6] = { key = "r", name = "[R]", slots = { slot(0, "Ore", 90), slot(1) } }
+    w.window = "r" w.press("F5") w.window = nil
+    w.chests[6].slots[1].item, w.chests[6].slots[1].count = nil, 0
+    w.chests[7] = { key = "in", base = "FAR", name = "[IN]", slots = { slot(0, "Fiber", 5) } }
+    w.boxes = { { key = "box", slots = { slot(0) } } } w.types = { Ore = "Food" } w.type(w.friend, "!feed ore 90")
+    w.run(600)
+    assert(w.chests[4].slots[1].count == 70 and w.chests[4].slots[2].count == 9, "the other base's storage keeps its items")
+    assert(w.chests[6].slots[1].count + w.boxes[1].slots[1].count == 10, "only this base's ore was used")
+    assert(w.chests[4].slots[3].item == "Fiber" and w.chests[4].slots[3].count == 5, "the far input chest fills its own base's storage")
+    w.type(w.friend, "!tidy") assert(w.chests[4].slots[1].count == 70)
+end
+function T.tidy_moves_items_to_the_chest_that_suits_them()
+    local w = boot({ bag = {}, chests = {
+        { key = "a", name = "[S] all", slots = { slot(0, "Wood", 50), slot(1, "Ore", 20) } },
+        { key = "b", name = "[S] ore", off = { Any = true }, slots = { slot(0, "Wood", 30), slot(1, "Ore", 10) } },
+        { key = "c", name = "mine", slots = { slot(0, "Ore", 5) } } } })
+    w.types = { Ore = "Ore" }
+    w.type(w.friend, "!tidy")
+    assert(w.chests[1].slots[1].count == 80 and w.chests[1].slots[2].count == 0 and w.chests[2].slots[2].count == 30 and w.chests[2].slots[1].count == 0)
+    assert(w.chests[3].slots[1].count == 5 and w.last():find("50 items moved to a better chest"), w.last())
+    w.type(w.friend, "!tidy") assert(w.last():find("everything is in the best chest"), w.last())
+    w.chests[2].slots[1] = slot(0, "Wood", 90) w.broken = true
+    w.type(w.friend, "!tidy") w.run(100) assert(w.last():find("did not move anything"), w.last())
+    w.broken = false w.type(w.friend, "!tidy") w.run(100)
+    local wood = w.chests[1].slots[1].count + (w.chests[1].slots[2].item == "Wood" and w.chests[1].slots[2].count or 0)
+    assert(wood == 170 and w.chests[2].slots[1].count == 0 and w.last():find("90 items moved"), wood .. w.last())
+end
+function T.restocks_when_coming_home_if_wanted()
+    local w = stock_world()
+    w.bag = { slot(0, "Wood", 50) } w.press("F8") w.run(50)
+    local function trip(ticks) w.in_base = false w.run(ticks) w.bag[1].count = 20 w.said = {} w.in_base = true w.run(100) return w.bag[1].count end
+    assert(trip(700) == 20, "off until the player turns it on")
+    w.click("edit") w.click("auto")
+    assert(panel_buttons(w):find("home: on", 1, true) and w.content.lines[#w.content.lines].buttons[1].active, panel_buttons(w))
+    assert(trip(100) == 20, "a short walk outside does not count")
+    assert(trip(700) == 50 and #w.said == 1 and w.last():find("Restock: 0 items stored, 30 taken"), w.last())
+    w.in_base = false w.run(700) w.said = {} w.in_base = true w.run(100)
+    assert(#w.said == 0, "silent when there is nothing to do")
+    w.chests = {} assert(trip(700) == 20 and #w.said == 0)
+    w.base = "FAR" w.run(20) w.chests = { { key = "x", base = "FAR", name = "[S]", slots = { slot(0, "Wood", 90) } } } w.run(100)
+    assert(w.bag[1].count == 50, "travelling from one base to another counts")
+    w.online = { w.friend } w.run(50)
+    w.type(w.friend, "!auto on") w.type(w.friend, "!keep") assert(trip(700) == 50 and w.last():find("^friend"), w.last())
+    w.type(w.friend, "!auto") assert(w.last():find("home: off$"), w.last())
+end
+function T.feed_boxes_are_filled_from_storage()
+    local w = boot({ bag = {}, chests = { { key = "s", name = "[S]", slots = { slot(0, "Berries", 90), slot(1, "Wood", 90), slot(2, "Cake", 5) } } } })
+    w.types = { Berries = "Food", Cake = "Meal" }
+    w.boxes = { { key = "b1", slots = { slot(0, "Berries", 5), slot(1, "Cake", 3) } }, { key = "b2", slots = { slot(0), slot(1) } } }
+    w.run(300) assert(w.boxes[1].slots[1].count == 5, "nothing happens without amounts")
+    w.click("feed")
+    assert(#w.rows == 2 and w.rows[1].name == "Berries" and w.rows[1].have == 5 and w.rows[1].where == "90 in [S] chests" and w.content.lines[1].text:find("^2 feed boxes"))
+    w.row("warnup", 1) w.row("warnup", 1) w.run(300)
+    assert(w.list_file("feed_base") == "Berries = 20;" and w.boxes[1].slots[1].count == 20 and w.boxes[2].slots[1].count == 20)
+    assert(w.boxes[1].slots[2].count == 3 and w.chests[1].slots[1].count == 55, "other food in a box stays")
+    w.boxes[2].off = { Food = true } w.boxes[2].slots[1].count = 2 w.run(300)
+    assert(w.boxes[2].slots[1].count == 2, "the box's own filter applies")
+    w.type(w.friend, "!feed wood 5") assert(w.last():find("holds food called 'wood'"), w.last())
+    w.type(w.friend, "!feed berries off") assert(w.last():find("doesn't go to feed boxes"), w.last())
+    w.type(w.friend, "!feed cake 2") w.type(w.friend, "!feed")
+    assert(w.last():find("In each box: Cake x2\nIn all boxes: Berries x22, Cake x5", 1, true), w.last())
 end
 function T.find_tells_which_chests_hold_an_item()
     local w = stock_world()
     w.type(w.friend, "!find wood")
     assert(w.last():find("Find: wood %-+\nHardwood x2: 2 in unnamed chest\nWood x85: 50 in mats, 30 in %[S%], 5 in unnamed chest\n"), w.last())
-    w.type(w.friend, "!find gold") assert(w.last():find("No chest here holds 'gold'"), w.last())
+    w.type(w.friend, "!find gold") assert(w.last():find("No chest in your bases holds 'gold'"), w.last())
     w.type(w.friend, "!find") assert(w.last():find("Type !find"), w.last())
 end
 function T.low_stock_is_reported_once_until_it_recovers()
@@ -667,7 +766,7 @@ function T.help_lists_keys_without_chat_noise()
 end
 function T.every_command_has_a_label()
     local w, labels = requester_world(), require("labels")
-    for _, command in ipairs({ "deposit", "refill", "keep", "list", "mine", "chest", "request", "check", "storegold", "takegold", "help", "restock", "use", "stock", "find", "warn", "add", "storage", "input", "requester", "onlyitems", "onlytypes", "acceptall" }) do
+    for _, command in ipairs({ "deposit", "refill", "keep", "list", "mine", "chest", "request", "check", "storegold", "takegold", "help", "restock", "use", "stock", "stockof", "tidy", "feed", "auto", "find", "warn", "add", "storage", "input", "requester", "onlyitems", "onlytypes", "acceptall" }) do
         w.said = {} w.type(w.friend, "!" .. command)
         assert(w.last():find("friend > " .. labels[command], 1, true), command)
     end

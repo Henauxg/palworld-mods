@@ -1,7 +1,8 @@
 -- Everything that touches Palworld objects.
 local G = {}
 
-local CHEST_MODEL = "PalMapObjectItemChestModel"
+local CHEST_MODEL, FEED_BOX_MODEL = "PalMapObjectItemChestModel", "PalMapObjectPalFoodBoxModel"
+local UNNAMED_BASE = "テンプレート名"    -- part of the placeholder the game gives to bases without a name
 local CHEST_BLUEPRINT = "/Game/Pal/Blueprint/MapObject/BuildObject/BP_BuildObject_%s.BP_BuildObject_%s"
 local CHEST_COMPONENT = "_C:PalMapObjectItemChestParameter_GEN_VARIABLE"
 local FILTER_CATEGORY, FILTER_INDIVIDUAL = 0, 1
@@ -159,17 +160,19 @@ function G.bag(player)
 end
 
 -- FindAllOf walks every object in the game, so it only runs again after a chest was created.
-local models, models_stale = {}, true
+local models, fresh = {}, {}    -- by class
 function G.watch_chests()
-    NotifyOnNewObject("/Script/Pal." .. CHEST_MODEL, function() models_stale = true end)
+    for _, class in ipairs({ CHEST_MODEL, FEED_BOX_MODEL }) do
+        NotifyOnNewObject("/Script/Pal." .. class, function() fresh[class] = false end)
+    end
 end
 
-local function chest_models()
-    if models_stale then
-        models_stale = false
-        models = FindAllOf(CHEST_MODEL) or {}
+local function models_of(class)
+    if not fresh[class] then
+        fresh[class] = true
+        models[class] = FindAllOf(class) or {}
     end
-    return models
+    return models[class]
 end
 
 local function custom_name(model, manager)
@@ -188,10 +191,9 @@ local function describe(model, manager)
     }
 end
 
--- Chests that belong to any base. `world` is any actor in the loaded world.
-function G.chests(world)
+local function in_bases(world, class)
     local manager, found = library("PalUtility"):GetMapObjectManager(world), {}
-    for _, model in ipairs(chest_models()) do
+    for _, model in ipairs(models_of(class)) do
         if valid(model) then
             local ok, chest = pcall(describe, model, manager)
             if not ok then G.log("skipped a chest: " .. tostring(chest)) end
@@ -199,6 +201,16 @@ function G.chests(world)
         end
     end
     return found
+end
+
+-- Chests that belong to any base. `world` is any actor in the loaded world.
+function G.chests(world) return in_bases(world, CHEST_MODEL) end
+
+-- The same for feed boxes, which have `feed` set.
+function G.feed_boxes(world)
+    local boxes = in_bases(world, FEED_BOX_MODEL)
+    for _, box in ipairs(boxes) do box.feed = true end
+    return boxes
 end
 
 -- Adds the slots and filter to a chest. Returns false if the chest can't be read.
@@ -224,6 +236,7 @@ function G.container_of(chest)
 end
 
 function G.locked_for(chest, player)
+    if chest.feed then return false end    -- feed boxes have no lock
     return chest.model:IsLockedPrivateByNot(player.uid)
 end
 
@@ -271,6 +284,31 @@ function G.base_of(player)
     if ok and guild_key ~= guid_key(base:GetGroupIdBelongTo()) then return nil end
     if not ok then G.log("could not read the player's guild; relying on the game's own access check") end
     return guid_key(base:GetId())
+end
+
+-- The bases of the player's guild as { id, name }, sorted by id. The name is "" when the game has none.
+function G.own_bases(player)
+    local guild, bases = guid_key(library("PalUtility"):GetGuildByPlayerUId(player.pawn, player.uid).ID), {}
+    for _, base in ipairs(FindAllOf("PalBaseCampModel") or {}) do
+        if valid(base) and guid_key(base:GetGroupIdBelongTo()) == guild then
+            local id, name = guid_key(base:GetId()), base:GetBaseCampName():ToString()
+            if id ~= NO_GUID then
+                bases[#bases + 1] = { id = id, name = name:find(UNNAMED_BASE, 1, true) and "" or name }
+            end
+        end
+    end
+    table.sort(bases, function(a, b) return a.id < b.id end)
+    return bases
+end
+
+-- The controllers of everyone in the world. Only the host has them all.
+function G.controllers(player)
+    local found, utility = {}, library("PalUtility")
+    each(player.pawn:GetWorld().GameState.PlayerArray, function(state)
+        local controller = valid(state) and utility:GetPlayerControllerByPlayerUId(player.pawn, guid(state.PlayerUId))
+        if valid(controller) then found[#found + 1] = controller end
+    end)
+    return found
 end
 
 local categories = {}

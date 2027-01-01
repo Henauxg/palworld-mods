@@ -117,6 +117,58 @@ function P.refill(bag_slots, chests, keep)
     return moves, missing
 end
 
+-- Moves items that are already in storage to the chest that suits them best: set to exactly this item, then the
+-- narrowest filter, then the one that holds the most. Returns the moves, and the items in a chest that doesn't accept
+-- them while no other chest has room, as { item = count }.
+-- A slot that becomes free is not used again in the same plan, because the game may not have emptied it yet.
+function P.tidy(chests, categories_of)
+    local moves, stuck, freed, held = {}, {}, {}, {}
+    for _, chest in ipairs(chests) do
+        for item, count in pairs(P.totals(chest.slots)) do
+            held[item] = held[item] or {}
+            held[item][chest] = count
+        end
+    end
+    local items = {}
+    for item in pairs(held) do items[#items + 1] = item end
+    table.sort(items)
+    for _, item in ipairs(items) do
+        local order, rest = {}, {}
+        for _, chest in ipairs(chests) do
+            local fits = P.accepts(chest, item, categories_of(item))
+            table.insert(fits and order or rest, { chest = chest, exact = chest.individual and 1 or 0,
+                off = size(chest.off), held = held[item][chest] or 0 })
+        end
+        table.sort(order, function(a, b)
+            if a.exact ~= b.exact then return a.exact > b.exact end
+            if a.off ~= b.off then return a.off > b.off end
+            if a.held ~= b.held then return a.held > b.held end
+            return a.chest.key < b.chest.key
+        end)
+        local wrong = #order
+        for _, entry in ipairs(rest) do order[#order + 1] = entry end
+        for t = 1, wrong do
+            local room = {}
+            for _, slot in ipairs(order[t].chest.slots) do if not freed[slot] then room[#room + 1] = slot end end
+            for s = #order, t + 1, -1 do
+                for _, source in ipairs(order[s].held > 0 and order[s].chest.slots or {}) do
+                    if source.item == item and source.count > 0 then
+                        source.count = fill(room, item, source.count, source.max, function(slot, moved)
+                            moves[#moves + 1] = { from = source, chest = order[t].chest, to = slot, item = item, count = moved }
+                        end)
+                        freed[source] = source.count == 0 or nil
+                    end
+                end
+            end
+        end
+        for s = wrong + 1, #order do
+            local count = P.totals(order[s].chest.slots)[item]
+            if count then stuck[item] = (stuck[item] or 0) + count end
+        end
+    end
+    return moves, stuck
+end
+
 -- Returns what `have` lacks to reach `min`, and what it has above `max`. `max` defaults to `min`.
 function P.compare(have, min, max)
     max = max or min

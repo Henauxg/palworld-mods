@@ -194,4 +194,22 @@ function T.filter_requests_go_to_the_open_container()
         .. "|ChangeAllFilterUncheck nil nil|ChangeFilter Food true|ChangeFilterActivation 0 nil"
         .. "|ChangeAllFilterCheck nil nil|ChangeFilterActivation 0 nil", said)
 end
+function T.feed_boxes_bases_and_players_are_read()
+    local boxes = G.feed_boxes(controller.Pawn)
+    assert(#boxes == 1 and boxes[1].feed and not G.chests(controller.Pawn)[1].feed)
+    boxes[1].model = nil
+    assert(G.locked_for(boxes[1], {}) == false)
+    local real = FindAllOf
+    local function camp(n, guild, text) return obj({ GetId = function() return id(n) end, GetGroupIdBelongTo = function() return id(guild) end, GetBaseCampName = function() return name(text) end }) end
+    FindAllOf = function() return { camp(3, 9, "Ore"), camp(2, 9, "新規生成拠点テンプレート名1(仮)"), camp(1, 4, "Theirs") } end
+    local p = G.player(controller)
+    local bases = G.own_bases(p)
+    FindAllOf = real
+    assert(#bases == 2 and bases[1].name == "" and bases[2].name == "Ore" and bases[2].id == G.guid_key(id(3)))
+    PLAYERS = { obj({ PlayerUId = id(5) }), obj({ PlayerUId = id(6) }) }
+    utility.GetPlayerControllerByPlayerUId = function(_, _, uid) return uid.A == 5 and controller or nil end
+    local found = G.controllers(p)
+    PLAYERS = nil
+    assert(#found == 1 and found[1] == controller)
+end
 return T
