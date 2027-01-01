@@ -7,13 +7,14 @@ local function boot()
         { id = "P3", location_id = "L3", name = "Locked", open = false } }
     local function copy(places)
         local out = {}
-        for i, place in ipairs(places) do out[i] = {} for k, v in pairs(place) do out[i][k] = v end out[i].detail, out[i].metres = "", place.metres or 500 end
+        for i, place in ipairs(places) do out[i] = {} for k, v in pairs(place) do out[i][k] = v end out[i].detail, out[i].metres = "", place.metres or 500 out[i].x, out[i].y = place.x or 0, place.y or 0 end
         return out
     end
     package.loaded.game = {
         log = function(t) w.log[#w.log + 1] = t end, player = function() return not w.gone and { key = "me" } or nil end,
         current_base = function() return w.here end, blocked = function() return w.reason end,
         places = function() return copy(w.bases), copy(w.points) end,
+        other_players = function() if w.broken then error("no") end return w.others or {} end,
         travel = function(_, id) w.travelled[#w.travelled + 1] = id return not w.refuse end,
         watch_travel = function(f) w.visit = f end, watch_chat = function(f) w.chat = f end,
         tell = function(_, t) if w.joined then return false end w.said[#w.said + 1] = t return true end,
@@ -83,6 +84,22 @@ function T.way_back_is_the_closest_open_point()
     assert(w.ui.list().back == nil)
     w.here = "ENEMY" w.visit("LA", "x") w.run() w.here = "A"
     assert(w.ui.list().back.id == "P2")
+end
+function T.players_show_the_closest_open_place()
+    local w = boot()
+    w.bases[2].x, w.points[1].x, w.points[2].x, w.points[3].x = 900000, 100000, 200000, 150000
+    local function read()
+        local t = {}
+        for i, p in ipairs(w.ui.list(true).players) do t[i] = p.name .. " " .. p.location_id .. " " .. p.detail end
+        return table.concat(t, "|")
+    end
+    assert(read() == "")
+    w.others = { { name = "Ann", x = 112000, y = 0 }, { name = "Bob", x = 900000, y = 500 }, { name = "Cy", x = 152000, y = 0 }, { name = "Di", x = 500000, y = 0 }, { name = "Ed", x = 100, y = 0 } }
+    assert(read() == "Ann L1 120 m from Dunes|Bob LB 5 m from Base 2|Cy L2 480 m from Hills|Di L2 3.0 km from Hills", read())
+    w.points[1].metres = 10
+    assert(not read():find("Ann"), "already at that point")
+    local logged = #w.log w.broken = true
+    assert(read() == "" and read() == "" and #w.log == logged + 1 and #w.ui.list().bases == 1, "the rest of the list stays")
 end
 function T.chat_renames_the_base_the_player_is_in()
     local w = boot()

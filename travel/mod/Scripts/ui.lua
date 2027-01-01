@@ -78,7 +78,7 @@ end
 
 local function add_note(tree, column, text, color) W.add(column, W.text(tree, text, 9, color), 5, 0, 2, 6) end
 
--- list: { bases, favourites, recent, back, note }, or nil to hide the panel. `back` is a single place.
+-- list: { bases, players, favourites, recent, back, note }, or nil to hide the panel. `back` is a single place.
 local function render(name, panel, tree, list)
     panel:SetVisibility(list and W.SHOWN or W.HIDDEN)
     if not list then return end
@@ -92,6 +92,10 @@ local function render(name, panel, tree, list)
     W.add(column, W.heading(tree, "Bases"), 0, list.back and 6 or 0, 0, 4)
     add_buttons(name, tree, column, list.bases)
     if #list.bases == 0 then add_note(tree, column, "No other base.", W.COLORS.dim) end
+    if #list.players > 0 then
+        W.add(column, W.heading(tree, "Players"), 0, 6, 0, 4)
+        add_buttons(name, tree, column, list.players)
+    end
     local box = W.create(tree, "SizeBox", "points")
     W.add(column, box, 0, 0, 0, 0)
     box:SetMaxDesiredHeight(config.points_height)

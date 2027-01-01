@@ -19,7 +19,7 @@ local new_name                -- { text, due }: the base name typed in chat
 local visited = {}            -- location ids from the travel hooks, handled on the next tick
 local resting_until = 0
 local note, note_until
-local reported = false
+local reported, players_failed = false, false
 
 -- Each player has three lists of travel point ids: "recent", "favourites", and "back" with one id at most.
 local function load_points(player, list) return store.load_ids(DATA .. list .. "_" .. player.key .. ".txt") end
@@ -83,6 +83,32 @@ local function read(anywhere)
     if anywhere or is_own(bases, here) then return player, bases, points, here end
 end
 
+-- For each other player, the open base or travel point closest to them. Skips places where this player already is.
+local function near_players(player, bases, points, here)
+    local ok, others = pcall(game.other_players, player)
+    if not ok then
+        if not players_failed then game.log("could not read the other players: " .. tostring(others)) end
+        players_failed = true
+        return {}
+    end
+    local found = {}
+    for _, other in ipairs(others) do
+        local closest, least
+        for _, places in ipairs({ bases, points }) do
+            for _, place in ipairs(places) do
+                local metres = math.sqrt((place.x - other.x) ^ 2 + (place.y - other.y) ^ 2) / 100
+                if place.open and (not least or metres < least) then closest, least = place, metres end
+            end
+        end
+        if closest and closest.id ~= here and closest.metres > HERE_METRES then
+            found[#found + 1] = { location_id = closest.location_id, name = other.name,
+                detail = string.format(least < 1000 and "%.0f m from %s" or "%.1f km from %s",
+                    least < 1000 and least or least / 1000, closest.name) }
+        end
+    end
+    return found
+end
+
 -- What the panel shows, or nil to hide it.
 local function list(anywhere)
     local player, bases, points, here = read(anywhere)
@@ -109,6 +135,7 @@ local function list(anywhere)
             shown.recent[#shown.recent + 1] = point
         end
     end
+    shown.players = near_players(player, bases, points, here)
     shown.back = reachable[load_points(player, "back")[1]]
     return shown
 end

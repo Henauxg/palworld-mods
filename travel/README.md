@@ -16,6 +16,7 @@ Open the map in one of your bases, or use a travel point. The list is on the rig
 
 - **Bases**: your guild's other bases.
 - **Go back**: shows after you travel to a base from outside your bases. It goes to the open travel point closest to where you were, and disappears once you use a travel point.
+- **Players**: the other players, each with the open travel point or own base closest to them. Click to travel there. It doesn't show players in a dungeon, or players who are closest to where you already are. Positions are from when you opened the map.
 - **Favourites**: travel points you marked with the star beside their name. Click the star again to remove one.
 - **Recent**: the last travel points you used, from the map or from this list. It starts empty.
 

@@ -116,7 +116,7 @@ local function point_name(controller, id)
     return point_names[id]
 end
 
--- The player's own bases and the travel points, as { id, location_id, name, metres, detail, open }.
+-- The player's own bases and the travel points, as { id, location_id, name, x, y, metres, detail, open }.
 -- `open` tells if the game lets the player travel there. A base's name is "" when the game has none.
 function G.places(player)
     local here, names = player.character:K2_GetActorLocation(), base_names()
@@ -124,19 +124,36 @@ function G.places(player)
     each_location(player.controller, function(location, kind)
         if kind == BASE and location:IsSameGuildWithPlayer(player.uid) then
             local id = guid_key(location:GetBaseCampId())
-            local metres, detail = distance(here, location:GetLocation())
+            local at = location:GetLocation()
+            local metres, detail = distance(here, at)
             bases[#bases + 1] = { id = id, location_id = guid_key(location:GetLocationId()), name = names[id] or "",
-                metres = metres, detail = detail, open = location:IsEnableFastTravel() }
+                x = at.X, y = at.Y, metres = metres, detail = detail, open = location:IsEnableFastTravel() }
         elseif kind == FAST_TRAVEL then
             local id = location.FastTravelPointID:ToString()
-            local metres, detail = distance(here, location:GetLocation())
+            local at = location:GetLocation()
+            local metres, detail = distance(here, at)
             points[#points + 1] = { id = id, location_id = guid_key(location:GetLocationId()),
-                name = point_name(player.controller, id), metres = metres, detail = detail,
+                name = point_name(player.controller, id), x = at.X, y = at.Y, metres = metres, detail = detail,
                 open = location:IsEnableFastTravel() }
         end
     end)
     table.sort(bases, function(a, b) return a.id < b.id end)
     return bases, points
+end
+
+-- The other players in the world, as { name, x, y }. Players in a dungeon are left out, because its map is elsewhere.
+-- The game sends every player's last position to all PCs, also when they are too far away to be seen.
+function G.other_players(player)
+    local others = {}
+    player.character:GetWorld().GameState.PlayerArray:ForEach(function(_, element)
+        local state = unwrap(element)
+        if not valid(state) then return end
+        local key, at = guid_key(state.PlayerUId), state.CachedPlayerLocation
+        if key == player.key or key == NO_GUID or at.X == 0 and at.Y == 0 or state:IsInStage() then return end
+        others[#others + 1] = { name = state:GetPlayerName():ToString(), x = at.X, y = at.Y }
+    end)
+    table.sort(others, function(a, b) return a.name < b.name end)
+    return others
 end
 
 -- Why the player can't travel now, or nil. Travelling in these states can leave the game in a broken state.

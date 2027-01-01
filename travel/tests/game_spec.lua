@@ -63,6 +63,16 @@ function T.current_base_follows_the_player()
     INSIDE = true assert(G.current_base(G.player()) == G.guid_key(id(1)))
     INSIDE = false assert(G.current_base(G.player()) == nil)
 end
+function T.other_players_come_with_their_last_position()
+    local function other(n, text, x, in_stage)
+        return obj({ PlayerUId = id(n), GetPlayerName = function() return name(text) end, CachedPlayerLocation = at(x, 7), IsInStage = function() return in_stage == true end })
+    end
+    local all = { other(5, "Me", 1), other(8, "Zoe", 300), other(7, "Ann", 200), other(6, "Deep", 9, true), other(0, "Joining", 0), { IsValid = function() return false end } }
+    all[5].PlayerUId = { A = 0, B = 0, C = 0, D = 0 }
+    character.GetWorld = function() return { GameState = { PlayerArray = { ForEach = function(_, f) for i, s in ipairs(all) do f(i, s) end end } } } end
+    local others = G.other_players(G.player())
+    assert(#others == 2 and others[1].name == "Ann" and others[1].x == 200 and others[1].y == 7 and others[2].name == "Zoe")
+end
 function T.travel_only_to_open_places()
     assert(G.travel(G.player(), G.guid_key(id(11))) and travelled[1] == 11)
     assert(not G.travel(G.player(), G.guid_key(id(22))) and not G.travel(G.player(), G.guid_key(id(31))) and not G.travel(G.player(), "X"))
