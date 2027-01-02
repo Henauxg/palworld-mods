@@ -16,16 +16,18 @@ local STATES = {    -- what the player sees: { on the screen, on the button, col
     alone = { "Mercy: ON (not your Pals)", "Mercy: ON", "extra" },
     off = { "Mercy: OFF", "Mercy: OFF", "missing" },
     stuck = { "Mercy: can't turn off", "Mercy: stuck", "problem" },
+    failed = { "Mercy: can't turn on", "Mercy: stuck", "problem" },
     unlinked = { nil, "Mercy: host only", "dim" },    -- the host doesn't have this mod
 }
 
 local tick = 0
 local inbox = {}                 -- { controller, text, from_host }, handled on the next tick
-local players = {}               -- on the host: { controller, on, granted, state } of everyone with the mod
+local players = {}               -- on the host: { controller, on, granted, state, linked, asked } of everyone
 local on = true                  -- what the player of this PC wants
 local state = "none"
 local asked = { tries = 0 }      -- on a PC that joined: { controller, tries, answered }
 local button_state
+local last_problem
 
 local function player_of(controller)
     local address = controller:GetAddress()
@@ -36,31 +38,34 @@ local function player_of(controller)
     return players[#players]
 end
 
-local function apply(player, tell)
-    local ok, found = pcall(game.apply, player)
-    if not ok then
-        if player.problem ~= found then unreal.log("could not check the ring: " .. tostring(found)) end
-        player.problem = found
-        return
-    end
-    if found ~= player.state then unreal.log("the ring of a player is now: " .. found) end
-    if player.controller:IsLocalPlayerController() then
-        state = found
-    elseif found ~= player.state or tell then
-        link.send_to_player(player.controller, wire.encode({ type = "state", state = found }))
-    end
-    player.state = found
+local function log_problem(problem)
+    if problem ~= last_problem then unreal.log("could not check the rings: " .. tostring(problem)) end
+    last_problem = problem
 end
 
-local function apply_all()
-    for i = #players, 1, -1 do
-        if unreal.valid(players[i].controller) then
-            apply(players[i])
-        else
-            game.forget(players[i])
-            table.remove(players, i)
-        end
+local function apply(player)
+    local ok, found = pcall(game.apply, player)
+    if not ok then return log_problem(found) end
+    local changed = found ~= player.state
+    if changed then unreal.log("the ring of a player is now: " .. found) end
+    if player.controller:IsLocalPlayerController() then
+        state = found
+    elseif player.linked and (changed or player.asked) then
+        link.send_to_player(player.controller, wire.encode({ type = "state", state = found }))
     end
+    player.state, player.asked = found, false
+end
+
+-- On the host: covers everyone in the world, also players without the mod.
+local function apply_all(own)
+    for _, controller in ipairs(game.controllers(own)) do player_of(controller) end
+    player_of(own).on = on
+    for i = #players, 1, -1 do
+        if not unreal.valid(players[i].controller) then game.forget(table.remove(players, i)) end
+    end
+    local ok, problem = pcall(game.set_rings, players)
+    if not ok then log_problem(problem) end
+    for _, player in ipairs(players) do apply(player) end
     game.forget_old_hits()
 end
 
@@ -85,8 +90,7 @@ local function read(message)
         if content.type == "state" and STATES[content.state] then asked.answered, state = true, content.state end
     elseif content.type == "set" and type(content.on) == "boolean" then
         local player = player_of(message.controller)
-        player.on = content.on
-        apply(player, true)
+        player.on, player.linked, player.asked = content.on, true, true
     end
 end
 
@@ -95,9 +99,7 @@ local function toggle()
     if not controller then return end
     on = not on
     if unreal.is_host(controller) then
-        local player = player_of(controller)
-        player.on = on
-        apply(player)
+        apply_all(controller)
     elseif link.can_send(controller) then
         send_wish(controller)
     end
@@ -122,8 +124,7 @@ local function on_tick()
     local controller = unreal.local_controller()
     if not controller then return end
     if unreal.is_host(controller) then
-        player_of(controller).on = on
-        apply_all()
+        apply_all(controller)
     elseif tick % ASK_TICKS == 0 then
         ask_host(controller)
     end
@@ -134,7 +135,6 @@ local function receive(from_host)
     return function(controller, text) inbox[#inbox + 1] = { controller = controller, text = text, from_host = from_host } end
 end
 
-local last_problem
 local function guarded(run)
     return function()
         local ok, problem = pcall(run)

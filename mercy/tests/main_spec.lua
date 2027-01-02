@@ -16,7 +16,8 @@ local function boot(host)
             watch = function(on_host, on_player) w.on_host, w.on_player = on_host, on_player end }
     end
     package.loaded.game = { watch_damage = function() end, forget = function(p) w.forgotten = p end, forget_old_hits = function() end,
-        apply = function(p) return not w.ring and "none" or p.on and "on" or "off" end }
+        controllers = function() return w.friend.alive and { w.me, w.friend } or { w.me } end, set_rings = function() w.set = true end,
+        apply = function(p) assert(w.set) return not w.ring and "none" or p.on and "on" or "off" end }
     package.loaded.hud = { show = function(_, text, style) w.text, w.style = text, style end }
     Key = setmetatable({}, { __index = function(_, k) return k end })
     RegisterKeyBind = function(key, f) assert(key == "F3") w.press = f end
@@ -49,9 +50,9 @@ function T.the_key_and_the_button_switch_it()
 end
 function T.each_player_has_their_own_switch()
     local w = boot(true)
-    w.run()
+    w.run() assert(#w.to_player == 0, "a player without the mod gets no messages")
     w.hear(w.friend, { type = "set", on = false })
-    assert(w.to_player[1].c == w.friend and w.to_player[1].content.state == "off" and w.text:find("ON"))
+    assert(#w.to_player == 1 and w.to_player[1].c == w.friend and w.to_player[1].content.state == "off" and w.text:find("ON"))
     w.ring = false w.run() assert(w.to_player[#w.to_player].content.state == "none")
     local sent = #w.to_player w.run(100) assert(#w.to_player == sent, "only changes")
     w.hear(w.friend, { type = "set", on = false }) assert(#w.to_player == sent + 1, "a question always gets an answer")

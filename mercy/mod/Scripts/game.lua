@@ -4,18 +4,17 @@ local valid, unwrap, each = unreal.valid, unreal.unwrap, unreal.each
 
 local G = {}
 
-local EFFECT, NO_EFFECT = 70, 0    -- EPalPassiveSkillEffectType::NonKilling and ::no
-local EFFECT_ROW = "NonKilling"    -- the passive skill "Mercy Hit"
-local MUTED = 70000                -- added to the value of an effect that is off, to find it again
+local EFFECT = 70                  -- EPalPassiveSkillEffectType::NonKilling
+local EFFECT_SKILL = "NonKilling"  -- a passive skill with only this effect
+local NO_SKILL = "None"
+local SKILL_FIELDS = { "PassiveSkill", "PassiveSkill2", "PassiveSkill3", "PassiveSkill4" }    -- of an item's data
 local POISON, BURN = 5, 6          -- EPalDeadType
 local PARTY_SLOTS = 5
 local HIT_LASTS_S = 20             -- damage over time counts as part of a hit for this long after the last one
 local DAMAGE = "/Script/Pal.PalDamageReactionComponent:"
 
-local MOST_FAILURES = 20
-
-local grant_way, failures = nil, 0 -- the one in GRANTS that works
-local owners = {}                  -- player keys by the address of the character or Pal that fights for them
+local rings = {}                   -- by item id: the fields of a ring that give the effect, as { field = skill }
+local owners = {}                  -- players by the address of the character or Pal that fights for them
 local hits = {}                    -- { player, at } by the address of the victim
 local logged = {}
 
@@ -26,54 +25,80 @@ end
 
 local function has_effect(skills) return skills:HasSkill(EFFECT, true) end
 
--- The first works without a skill from the game's data. Whether the released game keeps it is only known by trying.
-local GRANTS = {
-    {
-        name = "debug skill",
-        add = function(skills) skills:ServerAddDebugPassiveSkillType(EFFECT, 1.0) end,
-        remove = function(skills) skills:ServerRemoveDebugPassiveSkillType(EFFECT) end,
-    },
-    {
-        name = "skill " .. EFFECT_ROW,
-        add = function(skills) skills:AddSkillFromSelf(skills, { FName(EFFECT_ROW) }) end,
-        remove = function(skills) skills:ClearSkill(skills) end,
-    },
-}
-
--- Returns whether the Pal has the effect now.
-local function grant(skills)
-    if not grant_way and failures >= MOST_FAILURES then return false end
-    for _, way in ipairs(grant_way and { grant_way } or GRANTS) do
-        local ok, problem = pcall(way.add, skills)
-        if ok and has_effect(skills) then
-            if not grant_way then unreal.log("Pals get the ring's effect with: " .. way.name) end
-            grant_way = way
-            return true
-        end
-        log_once("no effect on a Pal with " .. way.name .. ": " .. tostring(problem or "the game ignored it"))
-        pcall(way.remove, skills)
-    end
-    failures = failures + 1
-    return false
+-- The character itself is the owner of the skill, so taking it back leaves the skills from elsewhere.
+-- `again` is whether it was given before, and the game dropped it.
+local function give(skills, again)
+    if again then skills:ClearSkill(skills) end
+    skills:AddSkillFromSelf(skills, { FName(EFFECT_SKILL) })
+    return has_effect(skills)
 end
 
--- Turns the effects of the ring on or off. Returns whether the player wears one.
-local function switch_ring(skills, on)
-    local worn = false
-    each(skills.SkillInfos, function(info)
-        each(info.SkillEffectArray, function(effect)
-            local kind, value = effect.Type, effect.Value
-            local muted = kind == NO_EFFECT and value >= MUTED
-            if kind ~= EFFECT and not muted then return end
-            worn = true
-            if on and muted then
-                effect.Type, effect.Value = EFFECT, value - MUTED
-            elseif not on and not muted then
-                effect.Type, effect.Value = NO_EFFECT, value + MUTED
+local function take_back(skills) skills:ClearSkill(skills) end
+
+local function item_data(world, item)
+    local data = unreal.library("PalUtility"):GetItemIDManager(world):GetStaticItemData(FName(item))
+    return valid(data) and data or nil
+end
+
+-- The fields of an item that give the effect. They are remembered, because they are empty while the ring is off.
+local function ring_fields(world, item)
+    if rings[item] == nil then
+        rings[item] = false
+        local data = item_data(world, item)
+        for _, field in ipairs(data and SKILL_FIELDS or {}) do
+            local skill = data[field]:ToString()
+            if skill:find(EFFECT_SKILL, 1, true) then
+                rings[item] = rings[item] or {}
+                rings[item][field] = skill
             end
-        end)
-    end)
-    return worn
+        end
+        if rings[item] then unreal.log("the ring is " .. item) end
+    end
+    return rings[item]
+end
+
+-- Returns the ids of what the player wears, and whether one of them is a ring.
+local function worn_items(player, character)
+    local id = player.controller.PlayerState:GetInventoryData().MyInventoryInfo.PlayerEquipArmorContainerId.ID
+    local container = unreal.library("PalUtility"):GetItemContainerManager(character):GetContainer({ ID = unreal.guid(id) })
+    local items, ring = {}, false
+    for index = 0, valid(container) and container:Num() - 1 or -1 do
+        local slot = container:Get(index)
+        if valid(slot) and not slot:IsEmpty() then
+            local item = slot.ItemId.StaticId:ToString()
+            items[#items + 1] = item
+            if ring_fields(character, item) then ring = true end
+        end
+    end
+    return items, ring
+end
+
+local function character_of(player)
+    local character = player.controller:GetDefaultPlayerCharacter()
+    return valid(character) and valid(character.PassiveSkillComponent) and character or nil
+end
+
+-- The effect is in the data of the item, which all players share. So when one player turns their ring off, the item
+-- loses the effect for everyone, and G.apply gives it to the others directly.
+function G.set_rings(players)
+    local world, off = nil, false
+    for _, player in ipairs(players) do
+        local character = character_of(player)
+        player.items, player.ring = {}, false
+        if character then
+            world = character
+            local ok, items, ring = pcall(worn_items, player, character)
+            if ok then player.items, player.ring = items, ring else log_once("could not read what a player wears: " .. tostring(items)) end
+            off = off or player.ring and not player.on
+        end
+    end
+    for item, fields in pairs(world and rings or {}) do
+        local data = fields and item_data(world, item)
+        for field, skill in pairs(data and fields or {}) do
+            local wanted = off and NO_SKILL or skill
+            if data[field]:ToString() ~= wanted then data[field] = FName(wanted) end
+        end
+    end
 end
 
 -- The Pals of the player that are in the world, and the address of the summoned one.
@@ -88,17 +113,6 @@ local function party(controller)
     return pals, valid(summoned) and summoned:GetAddress() or nil
 end
 
--- Shows in the log how the game stores the ring, for when it can't be turned off.
-local function describe(skills)
-    local parts = {}
-    each(skills.SkillInfos, function(info)
-        each(info.SkillEffectArray, function(effect)
-            parts[#parts + 1] = string.format("%s %s=%s", effect.SourcePassiveSkillRowName:ToString(), effect.Type, effect.Value)
-        end)
-    end)
-    return table.concat(parts, ", ")
-end
-
 local function path_of(object) return object:GetFullName():match("^%S+%s+(.+)$") end
 
 local function forget_owner(player)
@@ -110,36 +124,41 @@ local function revoke(player, keep)
     for path in pairs(player.granted) do
         if not keep[path] then
             local pal = StaticFindObject(path)
-            if valid(pal) and valid(pal.PassiveSkillComponent) then grant_way.remove(pal.PassiveSkillComponent) end
+            if valid(pal) and valid(pal.PassiveSkillComponent) then take_back(pal.PassiveSkillComponent) end
             player.granted[path] = nil
         end
     end
 end
 
--- Makes the game follow `player` = { controller, on, granted }, and sets player.active. Call it often, because the game sets the effects again
--- when the player changes equipment or summons a Pal. Returns what the ring does now:
+-- Makes the game follow `player` = { controller, on, granted }, and sets player.active. Call it often and after
+-- G.set_rings, because players change equipment and summon Pals. Returns what the ring does now:
 --   "none"     no ring
 --   "on"       the player and their Pals can't kill
 --   "alone"    on, but the game did not accept the effect for the Pals
 --   "off"      everyone can kill
 --   "stuck"    it should be off, but the game still applies it
+--   "failed"   it should be on, but the game doesn't apply it
 function G.apply(player)
-    local character = player.controller:GetDefaultPlayerCharacter()
     forget_owner(player)
     player.active = false
-    if not valid(character) or not valid(character.PassiveSkillComponent) then return "none" end
+    local character = character_of(player)
+    if not character then return "none" end
     local skills = character.PassiveSkillComponent
-    local worn = switch_ring(skills, player.on)
-    local active = has_effect(skills)
-    player.active = active and player.on
-    if not active then
-        revoke(player, {})
-        return worn and "off" or "none"
+    if player.given and not (player.ring and player.on) then
+        take_back(skills)
+        player.given = false
     end
-    if not player.on then
+    local active = has_effect(skills)
+    local worn = player.ring or active
+    if worn and player.on and not active then
+        active = give(skills, player.given)
+        player.given = true
+    end
+    player.active = active and player.on
+    if not player.active then
         revoke(player, {})
-        log_once("the ring stays on. Effects of the player: " .. describe(skills))
-        return "stuck"
+        if active then log_once("the ring stays on. The player wears: " .. table.concat(player.items, ", ")) end
+        return not worn and "none" or active and "stuck" or player.on and "failed" or "off"
     end
     owners[character:GetAddress()] = player
     local all, present = true, {}
@@ -148,13 +167,26 @@ function G.apply(player)
         local path, pal_skills = path_of(pal), pal.PassiveSkillComponent
         present[path] = true
         local covered = has_effect(pal_skills)
-        if not covered and grant(pal_skills) then
-            player.granted[path], covered = true, true
+        if not covered then
+            covered = give(pal_skills, player.granted[path])
+            player.granted[path] = true
         end
         if covered then owners[pal:GetAddress()] = player elseif pal:GetAddress() == summoned then all = false end
     end
     revoke(player, present)
     return all and "on" or "alone"
+end
+
+-- The controllers of everyone in the world. Only the host has them all.
+function G.controllers(own)
+    local found, utility = {}, unreal.library("PalUtility")
+    local world = own:GetDefaultPlayerCharacter()
+    if not valid(world) then return found end
+    each(world:GetWorld().GameState.PlayerArray, function(state)
+        local controller = valid(state) and utility:GetPlayerControllerByPlayerUId(world, unreal.guid(state.PlayerUId))
+        if valid(controller) then found[#found + 1] = controller end
+    end)
+    return found
 end
 
 -- For a player who left.

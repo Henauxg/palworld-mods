@@ -15,48 +15,81 @@ local function boot(options)
         w.objects["/Game/Map." .. name] = o
         return o
     end
+    local function text(s) return { ToString = function() return s end } end
+    -- Worn items count through their data, like in the game.
     local function skills(name)
-        local s = object(name .. "Skills", { SkillInfos = {}, debug = 0, added = 0 })
-        function s:HasSkill(kind)
-            assert(kind == 70)
-            if options.ring_elsewhere and s.ring then return true end
-            for _, info in ipairs(s.SkillInfos) do
-                for _, e in ipairs(info.SkillEffectArray) do if e.Type == 70 then return true end end
+        local s = object(name .. "Skills", { own = false, added = 0 })
+        function s:HasSkill(kind, with_items)
+            assert(kind == 70 and with_items)
+            for _, item in ipairs(s.worn or {}) do
+                local skill = w.data[item].PassiveSkill2
+                if (type(skill) == "string" and skill or skill:ToString()) == "NonKilling" or options.cached and item == "Ring" then return true end
             end
-            return s.debug > 0 or s.added > 0
+            return s.own or s.added > 0
         end
-        function s:ServerAddDebugPassiveSkillType(kind) assert(kind == 70) if not options.no_debug then s.debug = s.debug + 1 end end
-        function s:ServerRemoveDebugPassiveSkillType() s.debug = 0 end
-        function s:AddSkillFromSelf(owner, list) assert(owner == s and list[1] == "NonKilling") if not options.no_skill then s.added = s.added + 1 end end
+        function s:AddSkillFromSelf(owner, list)
+            assert(owner == s and list[1] == "NonKilling")
+            if not options.no_skill then s.added = s.added + 1 end
+        end
         function s:ClearSkill(owner) assert(owner == s) s.added = 0 end
         return s
     end
+    local function data(skill)
+        local fields = { PassiveSkill = text("Weight_1"), PassiveSkill2 = text(skill), PassiveSkill3 = text("None"), PassiveSkill4 = text("None"), IsValid = function() return true end }
+        return setmetatable({}, { __index = fields, __newindex = function(_, k, v) fields[k] = text(v) end })
+    end
+    w.data = { Ring = data("NonKilling"), Hat = data("None") }
     function w.character(name, hp)
         local c = object(name, { PassiveSkillComponent = skills(name) })
         c.CharacterParameterComponent = { GetHP = function() return { Value = (c.hp or hp or 100) * 1000 } end }
         return c
     end
-    w.me, w.party = w.character("Me"), {}
-    function w.wear() w.me.PassiveSkillComponent.ring = true
-        if not options.ring_elsewhere then
-            table.insert(w.me.PassiveSkillComponent.SkillInfos, { SkillEffectArray = { { Type = 5, Value = 10, SourcePassiveSkillRowName = { ToString = function() return "x" end } }, { Type = 70, Value = 1 } } })
-        end
+    function w.join(name)
+        local player = { character = w.character(name), party = {} }
+        player.character.PassiveSkillComponent.worn = { "Hat" }
+        player.character.GetWorld = function() return { GameState = { PlayerArray = w.states } } end
+        local holder = object(name .. "Holder", { TryGetOtomoActorBySlotIndex = function(_, i) return player.party[i + 1] end,
+            TryGetSpawnedOtomo = function() return player.party[1] end })
+        player.controller = object(name .. "Controller", { GetDefaultPlayerCharacter = function() return player.character end,
+            GetComponentByClass = function() return holder end,
+            PlayerState = { GetInventoryData = function() return { MyInventoryInfo = { PlayerEquipArmorContainerId = { ID = { A = 1, B = 0, C = 0, D = player.character.at } } } } end } })
+        player.on, player.granted = true, {}
+        w.by_at = w.by_at or {} w.by_at[player.character.at] = player
+        function player.wear() player.character.PassiveSkillComponent.worn = { "Hat", "Ring" } end
+        function player.remove() player.character.PassiveSkillComponent.worn = { "Hat" } end
+        return player
     end
-    local holder = object("Holder", { TryGetOtomoActorBySlotIndex = function(_, i) return w.party[i + 1] end,
-        TryGetSpawnedOtomo = function() return w.party[1] end })
-    w.controller = object("Controller", { GetDefaultPlayerCharacter = function() return w.me end, GetComponentByClass = function() return holder end })
+    w.states = {}
+    local utility = { IsValid = function() return true end,
+        GetItemIDManager = function() return { GetStaticItemData = function(_, item) return w.data[item] end } end,
+        GetItemContainerManager = function() return { GetContainer = function(_, id)
+            local worn = w.by_at[id.ID.D].character.PassiveSkillComponent.worn
+            return { IsValid = function() return true end, Num = function() return 3 end, Get = function(_, i)
+                return { IsValid = function() return true end, IsEmpty = function() return not worn[i + 1] end, ItemId = { StaticId = text(worn[i + 1]) } }
+            end }
+        end } end }
     FName = function(s) return s end
     StaticFindObject = function(path)
         if path:find("FixedPoint") then return { IsValid = function() return true end, Convert_FixedPoint64ToInt = function(_, v) return v.Value // 1000 end } end
-        return w.objects[path]
+        return path:find("PalUtility") and utility or w.objects[path]
     end
     RegisterHook = function(path, f) w.hooks[path:sub(#DAMAGE + 1)] = f end
     os.clock = function() return w.clock end
     require("unreal").log = function(t) w.logs[#w.logs + 1] = t end
     w.game = require("game")
     w.game.watch_damage()
-    w.player = { controller = w.controller, on = true, granted = {} }
-    function w.apply() return w.game.apply(w.player) end
+    w.player = w.join("Me")
+    w.me = w.player.character
+    w.players = { w.player }
+    function w.apply(player)
+        w.game.set_rings(w.players)
+        local found
+        for _, each in ipairs(w.players) do
+            local state = w.game.apply(each)
+            if each == (player or w.player) then found = state end
+        end
+        return found
+    end
     function w.hit(attacker, victim) w.hooks.CallOnDamageDelegateAlways(nil, { Attacker = attacker, Defender = victim }) end
     function w.slip(victim, amount, kind)
         local damage = { get = function() return amount end, set = function(_, v) amount = v end }
@@ -65,53 +98,65 @@ local function boot(options)
     end
     return w
 end
+local function covered(character) return character.PassiveSkillComponent:HasSkill(70, true) end
 local T = {}
 function T.the_ring_covers_summoned_pals()
-    for _, options in ipairs({ {}, { no_debug = true } }) do
-        local w = boot(options)
-        local pal, next_pal = w.character("Pal"), w.character("Other")
-        w.party = { pal }
-        assert(w.apply() == "none" and not pal.PassiveSkillComponent:HasSkill(70))
-        w.wear()
-        assert(w.apply() == "on" and pal.PassiveSkillComponent:HasSkill(70))
-        w.apply() assert(pal.PassiveSkillComponent.debug + pal.PassiveSkillComponent.added == 1, "given once")
-        w.party = { next_pal }
-        assert(w.apply() == "on" and next_pal.PassiveSkillComponent:HasSkill(70) and not pal.PassiveSkillComponent:HasSkill(70), "taken back")
-        pal.alive = false w.party = {} assert(w.apply() == "on" and not next_pal.PassiveSkillComponent:HasSkill(70))
-    end
+    local w = boot()
+    local pal, next_pal = w.character("Pal"), w.character("Other")
+    w.player.party = { pal }
+    assert(w.apply() == "none" and not covered(pal))
+    w.player.wear()
+    assert(w.apply() == "on" and covered(pal) and w.me.PassiveSkillComponent.added == 0)
+    w.apply() assert(pal.PassiveSkillComponent.added == 1, "given once")
+    w.player.party = { next_pal }
+    assert(w.apply() == "on" and covered(next_pal) and not covered(pal), "taken back")
+    pal.alive = false w.player.party = {} assert(w.apply() == "on" and not covered(next_pal))
+    w.player.party = { next_pal } w.apply() w.player.remove() assert(w.apply() == "none" and not covered(next_pal))
 end
 function T.off_works_while_wearing_the_ring()
     local w = boot()
     local pal = w.character("Pal")
-    w.party = { pal } w.wear() w.apply()
-    local effects = w.me.PassiveSkillComponent.SkillInfos[1].SkillEffectArray
+    w.player.party = { pal } w.player.wear() w.apply()
     w.player.on = false
-    assert(w.apply() == "off" and not w.me.PassiveSkillComponent:HasSkill(70) and not pal.PassiveSkillComponent:HasSkill(70))
-    assert(w.apply() == "off" and effects[2].Value == 70001 and effects[1].Type == 5, "muted once, others stay")
+    assert(w.apply() == "off" and not covered(w.me) and not covered(pal) and w.apply() == "off")
+    assert(w.data.Ring.PassiveSkill:ToString() == "Weight_1", "other effects stay")
     w.player.on = true
-    assert(w.apply() == "on" and effects[2].Type == 70 and effects[2].Value == 1 and pal.PassiveSkillComponent:HasSkill(70))
-    w.player.on = false w.apply() w.me.PassiveSkillComponent.SkillInfos = {}
-    assert(w.apply() == "none", "ring taken off")
+    assert(w.apply() == "on" and covered(pal) and w.data.Ring.PassiveSkill2:ToString() == "NonKilling" and w.me.PassiveSkillComponent.added == 0)
+    w.player.on = false w.apply() w.player.remove()
+    assert(w.apply() == "none" and w.data.Ring.PassiveSkill2:ToString() == "NonKilling", "the ring is whole again when nobody wears it")
+end
+function T.one_players_switch_leaves_the_others_alone()
+    local w = boot()
+    local friend = w.join("Friend")
+    w.players[2] = friend
+    w.player.wear() friend.wear() w.apply()
+    w.player.on = false
+    assert(w.apply() == "off" and w.apply(friend) == "on" and covered(friend.character) and not covered(w.me))
+    friend.remove() assert(w.apply(friend) == "none" and not covered(friend.character))
+    friend.wear() w.apply() w.player.on = true
+    assert(w.apply() == "on" and w.apply(friend) == "on")
+    friend.on = false assert(w.apply(friend) == "off" and w.apply() == "on" and not covered(friend.character))
 end
 function T.a_pals_own_mercy_stays()
     local w = boot()
     local pal = w.character("Pal")
-    pal.PassiveSkillComponent.SkillInfos = { { SkillEffectArray = { { Type = 70, Value = 1 } } } }
-    w.party = { pal } w.wear() w.apply() w.player.on = false w.apply()
-    assert(pal.PassiveSkillComponent:HasSkill(70) and pal.PassiveSkillComponent.debug == 0)
+    pal.PassiveSkillComponent.own = true
+    w.player.party = { pal } w.player.wear() w.apply() w.player.on = false w.apply()
+    assert(covered(pal) and pal.PassiveSkillComponent.added == 0)
 end
 function T.says_what_does_not_work()
-    local w = boot({ no_debug = true, no_skill = true })
-    w.party = { w.character("Pal") } w.wear()
-    for _ = 1, 30 do assert(w.apply() == "alone") end
-    assert(#w.logs == 2, #w.logs)
-    w = boot({ ring_elsewhere = true }) w.wear() w.player.on = false
-    assert(w.apply() == "stuck")
+    local w = boot({ no_skill = true })
+    w.player.party = { w.character("Pal") } w.player.wear()
+    assert(w.apply() == "alone" and w.apply() == "alone")
+    local friend = w.join("Friend") friend.controller.PlayerState = nil friend.wear() w.players = { friend, w.player }
+    assert(w.apply() == "alone" and w.logs[#w.logs]:find("could not read what a player wears"), "one broken player does not stop the others")
+    w = boot({ cached = true }) w.player.wear() w.player.on = false
+    assert(w.apply() == "stuck" and w.apply() == "stuck" and w.logs[#w.logs]:find("Hat, Ring"), w.logs[#w.logs])
 end
 function T.burn_leaves_the_last_health_point()
     local w = boot()
     local pal, target, other = w.character("Pal"), w.character("Target", 30), w.character("Enemy", 30)
-    w.party = { pal } w.wear() w.apply()
+    w.player.party = { pal } w.player.wear() w.apply()
     assert(w.slip(target, 50) == 50, "not hit by the player")
     w.hit(pal, target)
     assert(w.slip(target, 10) == 10 and w.slip(target, 50) == 29 and w.slip(target, 50, 5) == 29)
