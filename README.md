@@ -5,6 +5,7 @@ Palworld mods made with UE4SS Lua.
 - [stash](stash/README.md): sorts your inventory into base chests, with keep lists and chest automation.
 - [travel](travel/README.md): lists your bases and travel points on the map. One click travels there.
 - [palbox](palbox/README.md): finds Pals in your Palbox by name, job or level.
+- [mercy](mercy/README.md): makes the Ring of Mercy cover burn and summoned Pals, with a key to turn it off.
 - [updater](updater/README.md): offers the newer version when you play with someone who has it.
 
 ## Install

@@ -21,6 +21,7 @@ local ROW_BACKS = { { R = 0.03, G = 0.05, B = 0.07, A = 1 }, { R = 0.015, G = 0.
 
 local WINDOWS, LAYOUTS, HEADINGS, LABELS    -- from U.define, like the next ones
 local confirm, toggles, key_of, text_of, color_of, set_icon
+local label_colors = {}       -- by command, from U.set_label
 local on_command, on_row, on_text
 local tick = 0
 local tries = {}              -- { since, done }: attempts to add the panel, by window name
@@ -114,7 +115,7 @@ local function command_button(tree, window_name, button)
     local command = button.command
     return create_button(tree, string.format("%s_%s_%d", window_name, command, button.arg or 0),
         button.text or LABELS[command], 8, 7, key_of(command) or "",
-        button.active and COLORS.good)
+        button.active and COLORS.good or label_colors[command])
 end
 
 -- Where the side panel goes: beside the buttons, or under a search field.
@@ -483,6 +484,28 @@ function U.show_rows(rows)
         end
     end
     return #found > 0
+end
+
+-- Changes the text of a button beside the windows, also in the windows that already have it.
+function U.set_label(command, text, style)
+    LABELS[command], label_colors[command] = text, COLORS[style]
+    forget_destroyed()
+    for path, window_name in pairs(attached) do
+        local place = place_of(WINDOWS[window_name], StaticFindObject(path))
+        local panel = place and W.child_of(place.root, PANEL)
+        local column = panel and column_of(panel)
+        for i = 1, #WINDOWS[window_name].groups do
+            local group = column and column:GetChildAt(i - 1)
+            for j = 0, group and group:GetChildrenCount() - 1 or -1 do
+                local cell = group:GetChildAt(j)
+                if W.child_of(cell, "btn_" .. window_name .. "_" .. command .. "_") then
+                    local label = W.child_of(cell, "label")
+                    label:SetText(FText(text))
+                    label:SetColorAndOpacity({ SpecifiedColor = COLORS[style], ColorUseRule = 0 })
+                end
+            end
+        end
+    end
 end
 
 -- What the mod adds to the game's windows. Call it once, before U.start:
