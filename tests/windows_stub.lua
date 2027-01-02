@@ -60,11 +60,11 @@ function S.widget(class, own_name, extra)
 end
 
 local BUTTON = "WBP_Menu_btn_C"
-local world, hooks, hovers, notify, logs, objects
+local world, hooks, hovers, notify, logs, state
 function S.window(root_class, outer)
     local root = S.widget(root_class or "CanvasPanel", "Root")
     local w = S.widget("Window", "W" .. address, outer)
-    objects[w:GetFullName():match(" (.+)$")] = w
+    state.objects[w:GetFullName():match(" (.+)$")] = w
     w.container = "chest" .. address
     w.WidgetTree = { IsValid = function() return true end, RootWidget = root }
     w.WBP_IngameMenu_Chest = w
@@ -77,12 +77,12 @@ function S.boot()
     for _, name in ipairs({ "ui", "panels", "widgets", "windows", "unreal" }) do package.loaded[name] = nil end
     local s = { slow = 0, event_at = 1, keys = {} }
     world, hooks, hovers, notify, logs = { WBP_ItemChest_C = {}, WBP_InventoryEquipment_C = {}, WBP_PalStorageMenu_C = {} }, {}, {}, {}, {}
-    objects, s.clock = {}, 100
-    s.world, s.hooks, s.hovers, s.notify, s.logs, s.objects = world, hooks, hovers, notify, logs, objects
+    state, s.objects, s.clock = s, {}, 100
+    s.world, s.hooks, s.hovers, s.notify, s.logs = world, hooks, hovers, notify, logs
     FName = function(s) return s end
     FText = function(s) return s end
     LoadAsset = function() end
-    FindAllOf = function(class) return world[class] end
+    FindAllOf = function(class) return s.world[class] end
     NotifyOnNewObject = function(path, f) notify[path:match("%.([%w_]+)$")] = f end
     RegisterHook = function(path, f) local to = path:find("Hover") and hovers or hooks to[#to + 1] = f end
     StaticFindObject = function(path)
@@ -109,7 +109,7 @@ function S.boot()
 end
 function S.open(class, run, ...)
     local w, root = S.window(...)
-    table.insert(world[class], w)
+    table.insert(state.world[class], w)
     notify[class]()
     run()
     return root, w

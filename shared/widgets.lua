@@ -35,6 +35,7 @@ local counter = 0
 local font_path               -- a game text to copy the font from; false when there is none
 local hovered                 -- path of the lit button
 local hooked_address
+W.times_hooked = 0
 local last_click = {}
 local text_fields = {}        -- paths of all text fields, as keys
 local keys_off = false        -- whether the keys of the game's menus are off
@@ -178,7 +179,7 @@ local function guarded(what, run)
     end
 end
 
--- `handler(id)` runs on every click. `pause_of(id)` can return how long, in seconds, a second click is ignored.
+-- `handler(id, path)` runs on every click, with the path of the button. `pause_of(id)` can return how long, in seconds, a second click is ignored.
 -- The game can unload the button class and load it again as a new object, which needs new hooks, so call this before
 -- creating buttons.
 function W.hook_buttons(handler, pause_of)
@@ -192,9 +193,9 @@ function W.hook_buttons(handler, pause_of)
         local pause = pause_of and pause_of(id) or DOUBLE_EVENT_S
         if now - (last_click[id] or -pause) < pause then return end
         last_click[id] = now
-        handler(id)
+        handler(id, W.path_of(self:get()))
     end))
-    hooked_address = event:GetAddress()
+    hooked_address, W.times_hooked = event:GetAddress(), W.times_hooked + 1
     local ok, problem = pcall(RegisterHook, HOVER, guarded("hover", on_hover))
     if not ok then W.log_once("buttons don't light up: " .. tostring(problem)) end
 end

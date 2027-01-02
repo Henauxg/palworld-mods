@@ -12,7 +12,7 @@ ui.start({
 
 LoopInGameThreadWithDelay(TICK_MS, function()
     palbox.tick()
-    local ok, problem = pcall(ui.tick)
+    local ok, problem = unreal.timed("drawing", ui.load, ui.tick)
     if not ok then unreal.log("the search field failed: " .. tostring(problem)) end
 end)
 

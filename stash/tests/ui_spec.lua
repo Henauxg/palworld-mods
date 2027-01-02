@@ -229,6 +229,43 @@ function T.keep_list_ignores_closed_windows()
     ui.open_panel("inventory", keep_list({})) run()
     assert(#new.children == 2 and #old.children == 1, "the closed window lost its list")
 end
+-- Puts a button in its window by path, like in the game.
+local function click_in(w, button)
+    local path = w:GetFullName() .. ".WidgetTree." .. button.own
+    button.GetFullName = function() return path end
+    click(button)
+end
+function T.a_click_only_draws_in_its_own_window()
+    local ui, got, run, s = boot()
+    local first, w1 = open("WBP_InventoryEquipment_C", run)
+    local second, w2 = open("WBP_InventoryEquipment_C", run)
+    ui.add("inventory", "Both", "good") run() assert(answer(first) == "Both" and answer(second) == "Both")
+    click_in(w1, buttons(first).deposit) ui.add("inventory", "One", "good") run()
+    assert(got[1] == "inventory:deposit" and answer(first) == "One" and answer(second) == "Both", answer(second))
+    ui.open_panel("inventory", keep_list({})) run() assert(#first.children == 2 and #second.children == 1)
+    s.clock = s.clock + 1 click_in(w2, buttons(second).deposit) ui.open_panel("inventory", keep_list({})) run()
+    assert(#first.children == 1 and #second.children == 2, "the panel moves to the other window")
+    w2.hidden = true ui.clear("inventory") ui.add("inventory", "Back", "good") run() assert(answer(first) == "Back")
+end
+function T.many_opened_windows_do_not_make_clicks_slower()
+    local ui, _, run, s = boot()
+    local lookups, find = 0, StaticFindObject
+    StaticFindObject = function(path) lookups = lookups + 1 return find(path) end
+    local function click_cost()
+        local root, w = open("WBP_InventoryEquipment_C", run)
+        s.clock, lookups = s.clock + 1, 0
+        click_in(w, buttons(root).deposit) ui.add("inventory", "Done", "good") run(1)
+        assert(answer(root) == "Done")
+        s.world.WBP_InventoryEquipment_C, s.objects = {}, {}    -- the game destroys it
+        return lookups
+    end
+    local first, last = click_cost(), nil
+    for _ = 1, 300 do last = click_cost() end
+    assert(last <= first + 2, first .. " lookups, then " .. last)
+    assert(ui.load():find("^[01] windows known, 0 alive"), ui.load())
+    for _ = 1, 300 do open("WBP_InventoryEquipment_C", run) end    -- closed, but never destroyed
+    last = click_cost() assert(last <= first + 2, "with old windows in memory: " .. last)
+end
 function T.a_broken_icon_leaves_the_row_usable()
     local ui, _, run, s = boot()
     local root = open("WBP_InventoryEquipment_C", run)

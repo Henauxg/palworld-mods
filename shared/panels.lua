@@ -33,6 +33,7 @@ local panel_window            -- name of the window the side panel was opened in
 local panel_paths = {}        -- paths of the windows that have it
 local panel_layout
 local attached = {}           -- window names by path, for the windows that have the buttons
+local clicked = {}            -- path of the window the player last clicked in, by window name
 local panel_rows = {}         -- the rows of the open panel
 local filter, filter_path = "", nil    -- the text in the panel's own search field, and the field
 local panel_closing = false
@@ -59,12 +60,28 @@ local function places(window)
     return found
 end
 
--- The game keeps closed windows in memory for a while, so prefer the ones on the screen.
+-- Forgets the windows the game destroyed, so the list does not grow for as long as the game runs.
+local function forget_destroyed()
+    for path in pairs(attached) do
+        if not unreal.valid(StaticFindObject(path)) then attached[path], fields[path] = nil, nil end
+    end
+end
+
+local function visible_place(path, window_name)
+    local object = path and StaticFindObject(path)
+    return unreal.valid(object) and object:IsVisible() and place_of(WINDOWS[window_name], object) or nil
+end
+
+-- The game keeps closed windows in memory for a while. Drawing takes time for each window, so only the one the player
+-- clicked in counts. Without a click, all the visible ones do.
 local function open_places(window_name)
+    local place = visible_place(clicked[window_name], window_name)
+    if place then return { place } end
+    clicked[window_name] = nil
+    forget_destroyed()
     local known, shown = {}, {}
     for path, name in pairs(attached) do
-        local object = name == window_name and StaticFindObject(path)
-        known[#known + 1] = unreal.valid(object) and object:IsVisible() and place_of(WINDOWS[name], object) or nil
+        known[#known + 1] = name == window_name and visible_place(path, name) or nil
     end
     if #known > 0 then return known end
     local all = places(WINDOWS[window_name])
@@ -168,11 +185,20 @@ end
 
 local function pause_of(id) return id:find("^row_") and ROW_DOUBLE_EVENT_S or nil end
 
-local function on_click(id)
+local function remember_window(button_path, window_name)
+    for path, name in pairs(attached) do
+        if name == window_name and button_path:sub(1, #path) == path and not button_path:find("^%w", #path + 1) then
+            clicked[window_name] = path
+        end
+    end
+end
+
+local function on_click(id, button_path)
     local action, index = id:match("^row_(%a+)_(%d+)$")
     if action then return on_row(action, math.tointeger(tonumber(index))) end
     local window_name, command, arg = id:match("^(%a+)_(%a+)_(%d+)$")
     if not window_name then return end
+    remember_window(button_path, window_name)
     local now = os.clock()
     local close = command == "close" or details_open[window_name] and toggles[command] and last_command[window_name] == command
     last_command[window_name] = command
@@ -199,6 +225,7 @@ end
 -- complete yet.
 local function attach(window_name, window)
     local added = false
+    forget_destroyed()
     for _, place in ipairs(places(window)) do
         if not W.child_of(place.root, PANEL) then
             local kind = W.name_of(place.root:GetClass())
@@ -206,7 +233,7 @@ local function attach(window_name, window)
             assert(kind == "CanvasPanel", window_name .. " window has an unexpected layout: " .. kind)
             W.hook_buttons(on_click, pause_of)
             fields[W.path_of(place.object)] = build(window_name, window, place.root, place.tree)
-            added = true
+            added, clicked[window_name] = true, nil
         end
         attached[W.path_of(place.object)] = window_name
     end
@@ -501,6 +528,20 @@ local function read_field()
     if text == typed then return end
     typed = text
     on_text(text)
+end
+
+-- How much there is to go through, for the log.
+function U.load()
+    local known, alive, visible = 0, 0, 0
+    for path in pairs(attached) do
+        local window = StaticFindObject(path)
+        known = known + 1
+        if unreal.valid(window) then
+            alive = alive + 1
+            if window:IsVisible() then visible = visible + 1 end
+        end
+    end
+    return string.format("%d windows known, %d alive, %d visible, buttons hooked %d times", known, alive, visible, W.times_hooked)
 end
 
 function U.tick()

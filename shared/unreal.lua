@@ -68,6 +68,20 @@ function U.base_name(model)
     return name:find(UNNAMED_BASE, 1, true) and "" or name
 end
 
+-- Runs a part of the mod and logs when it holds up the game. `about()` adds what can explain it.
+local SLOW_S, MOST_SLOW_LINES = 0.2, 50
+local slow_lines = 0
+function U.timed(what, about, run, ...)
+    local started = os.clock()
+    local ok, problem = pcall(run, ...)
+    local took = os.clock() - started
+    if took >= SLOW_S and slow_lines < MOST_SLOW_LINES then
+        slow_lines = slow_lines + 1
+        U.log(string.format("slow: %s took %.2f s (%s, Lua uses %.0f MB)", what, took, about(), collectgarbage("count") / 1024))
+    end
+    return ok, problem
+end
+
 -- Turns the keys of the game's menus on or off. The mouse keeps working. Returns false outside a world.
 function U.set_menu_keys(on)
     local controller = U.local_controller()

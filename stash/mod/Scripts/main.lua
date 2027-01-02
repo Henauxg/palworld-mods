@@ -1481,7 +1481,11 @@ end
 
 local function answer_player()
     read_inbox()
-    while requests[1] and tick >= (requests[1].due or 0) do handle(table.remove(requests, 1)) end
+    while requests[1] and tick >= (requests[1].due or 0) do
+        local request = table.remove(requests, 1)
+        local ok, problem = game.timed(request.command, ui.load, handle, request)
+        if not ok then game.log("request failed: " .. tostring(problem)) end
+    end
 end
 
 local function on_tick()
@@ -1581,7 +1585,7 @@ if config.buttons.enabled then
 end
 
 LoopInGameThreadWithDelay(TICK_MS, function()
-    local ok, problem = pcall(on_tick)
+    local ok, problem = game.timed("background work", ui.load, on_tick)
     if not ok then game.log("tick failed: " .. tostring(problem)) end
 end)
 
@@ -1589,7 +1593,7 @@ LoopInGameThreadWithDelay(UI_TICK_MS, function()
     local ok, problem = pcall(answer_player)
     if not ok then game.log("request failed: " .. tostring(problem)) end
     if not config.buttons.enabled then return end
-    ok, problem = pcall(ui.tick)
+    ok, problem = game.timed("drawing", ui.load, ui.tick)
     if not ok then game.log("buttons failed: " .. tostring(problem)) end
 end)
 

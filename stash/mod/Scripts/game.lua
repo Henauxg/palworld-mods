@@ -4,7 +4,7 @@ local valid, unwrap, library, guid, guid_key, each = unreal.valid, unreal.unwrap
 local NO_GUID = unreal.NO_GUID
 local link = require("link")("stash1:")
 
-local G = { log = unreal.log, valid = valid, unwrap = unwrap, guid_key = guid_key, is_host = unreal.is_host,
+local G = { log = unreal.log, timed = unreal.timed, valid = valid, unwrap = unwrap, guid_key = guid_key, is_host = unreal.is_host,
     local_controller = unreal.local_controller, can_send = link.can_send, send_to_host = link.send_to_host,
     send_to_player = link.send_to_player, watch_link = link.watch }
 

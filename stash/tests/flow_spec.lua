@@ -11,7 +11,7 @@ local function boot(opts)
     local host, friend = { id = "host" }, { id = "friend" }
     w.friend = friend
     local game = {
-        log = function(t) w.log = t end, valid = function(o) return o ~= nil end, unwrap = function(v) return v end,
+        log = function(t) w.log = t end, timed = function(_, _, run, ...) return pcall(run, ...) end, valid = function(o) return o ~= nil end, unwrap = function(v) return v end,
         local_controller = function() return host end, is_host = function() return w.host end,
         say = function(_, t) w.sent[#w.sent + 1] = t end,
         player = function(c) return { controller = c, key = c.id, name = c.id, pawn = {} } end,
