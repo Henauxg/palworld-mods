@@ -13,6 +13,20 @@ local function keep_list(rows)
         layout = "range", rows = rows }
 end
 local T = {}
+function T.items_to_add_have_one_button_each()
+    local ui, got, run = boot()
+    local root = open("WBP_InventoryEquipment_C", run)
+    local rows = { { item = "Wood", name = "Wood", have = 50 }, { item = "Ore", name = "Ore", have = 5 } }
+    ui.open_panel("inventory", { title = "Add items: Default", buttons = { { command = "keep", text = "All" }, { command = "edit", text = "Back" } },
+        lines = {}, layout = "pick", rows = rows, search = true, headings = { min = "In the list" } }) run()
+    local function texts() local t = {} walk(root.children[2], function(w) if w.class == "TextBlock" then t[#t + 1] = w.text end end) return table.concat(t, "|") end
+    assert(texts():find("Item|You have|In the list|Wood|50|Add||Ore|5|Add|", 1, true), texts())
+    local second
+    walk(root.children[2], function(w) if w.class == BUTTON and w.own:find("row_pick_2") then second = w end end)
+    click(second) assert(got[#got] == "pick2")
+    rows[2].min, rows[2].max = 5, 5 ui.show_rows({ [2] = rows[2] }) assert(texts():find("Ore|5|Add|5", 1, true), texts())
+    rows[2].dropped = true ui.show_rows({ [2] = rows[2] }) assert(texts():find("Ore|5|Add|-", 1, true), texts())
+end
 function T.adds_one_panel_per_window()
     local _, _, run, s = boot()
     local chest, bag = open("WBP_ItemChest_C", run), open("WBP_InventoryEquipment_C", run)

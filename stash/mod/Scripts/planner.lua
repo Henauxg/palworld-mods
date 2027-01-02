@@ -221,6 +221,7 @@ function P.next_amount(value, up)
 end
 
 -- Applies one click in a panel to a row { min, max, dropped } or { warn }.
+-- "pick" adds a row with what the player has now, and a second click takes it back.
 function P.edit(row, action)
     if action == "warnup" or action == "warndown" then
         row.warn = P.next_amount(row.warn, action == "warnup")
@@ -228,6 +229,11 @@ function P.edit(row, action)
     end
     if action == "drop" then
         row.dropped = not row.dropped
+        return
+    end
+    if action == "pick" then
+        row.dropped = row.min ~= nil and not row.dropped
+        if not row.dropped then row.min, row.max = row.have, row.have end
         return
     end
     row.dropped = false

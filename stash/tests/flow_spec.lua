@@ -11,11 +11,11 @@ local function boot(opts)
     local host, friend = { id = "host" }, { id = "friend" }
     w.friend = friend
     local game = {
-        log = function(t) w.log = t end, timed = function(_, _, run, ...) return pcall(run, ...) end, valid = function(o) return o ~= nil end, unwrap = function(v) return v end,
+        log = function(t) w.log = t if t:find("^%w+ > ") then w.latest = t end end, timed = function(_, _, run, ...) return pcall(run, ...) end, valid = function(o) return o ~= nil end, unwrap = function(v) return v end,
         local_controller = function() return host end, is_host = function() return w.host end,
         say = function(_, t) w.sent[#w.sent + 1] = t end,
         player = function(c) return { controller = c, key = c.id, name = c.id, pawn = {} } end,
-        tell = function(p, t) w.said[#w.said + 1] = p.key .. ": " .. t end,
+        tell = function(p, t) w.said[#w.said + 1] = p.key .. ": " .. t w.latest = w.said[#w.said] end,
         tell_others = function(_, t) w.news[#w.news + 1] = t end,
         bag = function() return copy(w.bag) end, watch_chests = function() end, resize_chests = function() return {} end,
         chests = function()
@@ -24,6 +24,12 @@ local function boot(opts)
             return out
         end,
         open = function(c) c.container = c.key c.slots, c.off, c.allowed, c.individual = copy(c.real.slots), c.real.off or {}, c.real.allowed or {}, c.real.individual == true return true end,
+        machines = function()
+            local out = {}
+            for i, m in ipairs(w.machines or {}) do out[i] = { key = m.key, base = m.base or "base", class = "Furnace", real = m } end
+            return out
+        end,
+        open_machine = function(m) m.slots = copy(m.real.slots) return #m.slots > 0 end,
         feed_boxes = function()
             local out = {}
             for i, c in ipairs(w.boxes or {}) do out[i] = { key = c.key, name = "", feed = true, base = c.base or "base", real = c } end
@@ -55,6 +61,7 @@ local function boot(opts)
         move = function(_, m)
             if w.broken then return true end
             local from, to = m.from.object, m.to.object
+            if from.fixed then return true end
             from.count, to.item, to.count = from.count - m.count, m.item, to.count + m.count
             if from.count == 0 then from.item = nil end
             return true
@@ -80,6 +87,7 @@ local function boot(opts)
             w.click = function(c, window, arg) h.command(c, window or "chest", arg or 0) w.run() end
             w.row = h.row
         end, tick = function() end, clear = function() w.panel = {} end,
+        visible_window = function() return w.visible end,
         show_rows = function(rows) w.updates = (w.updates or 0) + 1 return w.rows ~= nil end,
         panel_open = function(window) return w.rows ~= nil and w.editor_window == window end,
         panel_container = function() return w.window end,
@@ -96,7 +104,8 @@ local function boot(opts)
     function w.run(n) for _ = 1, n or 30 do w.tick() end end
     function w.press(k) w.binds[k]() w.run() end
     function w.type(c, text) w.chat(c, { ToString = function() return text end }) w.run() end
-    function w.last() return w.said[#w.said] or "" end
+    -- The last answer, in chat or in a window.
+    function w.last() return w.latest or "" end
     return w
 end
 local T = {}
@@ -154,6 +163,26 @@ function T.input_chest_sorts_itself()
         { key = "a", name = "[S]", slots = { slot(0) } } } })
     w.run(130)
     assert(w.chests[1].slots[1].count == 0 and w.chests[2].slots[1].count == 30)
+end
+function T.machines_are_emptied_into_their_own_base()
+    local w = boot({ bag = {}, chests = { { key = "a", name = "[S]", slots = { slot(0) } }, { key = "b", name = "[S]", base = "far", slots = { slot(0) } },
+        { key = "c", name = "", slots = { slot(0) } } } })
+    w.machines = { { key = "m1", slots = { slot(2, "Ingot", 30) } }, { key = "m2", slots = { slot(0, "Ingot", 5) } },
+        { key = "m3", base = "far", slots = { slot(0, "Stone", 7) } }, { key = "m4", base = "empty", slots = { slot(0, "Stone", 9) } } }
+    w.run(130)
+    assert(w.chests[1].slots[1].count == 35 and w.chests[2].slots[1].item == "Stone" and w.chests[2].slots[1].count == 7)
+    assert(w.machines[1].slots[1].count == 0 and w.machines[4].slots[1].count == 9 and w.chests[3].slots[1].count == 0 and #w.said == 0)
+    w.chests[1].slots[1].count, w.chests[1].slots[1].item = 0, nil
+    w.machines = { { key = "m5", slots = { { index = 0, item = "Ingot", count = 4, max = 100, fixed = true } } } }
+    w.run(200) assert(not w.log:find("keeps"), "one refusal is not enough")
+    w.run(130) assert(w.log:find("keeps its Ingot (4 before, 4 after)", 1, true), w.log)
+    w.broken = true w.machines[1].slots[1].fixed = nil
+    w.log = "" w.run(300) assert(not w.log:find("keeps"), "rests after a refusal: " .. w.log)
+end
+function T.a_key_answers_in_the_open_window()
+    local w = boot({ bag = { slot(0, "Wood", 50) }, chests = {} })
+    w.visible = "inventory" w.press("F8") assert(#w.said == 0 and w.panel[1]:find("added 1 kind"))
+    w.visible = nil w.press("F8") assert(#w.said == 1)
 end
 function T.check_moves_nothing()
     local w = boot({ bag = { slot(0, "Wood", 30) }, chests = { { key = "a", name = "[S]", slots = { slot(0) } } } })
@@ -355,12 +384,13 @@ function T.gold_needs_a_personal_chest_and_reports_what_does_not_fit()
     w.click("storegold")
     assert(w.last():find("30 gold stored, no room for 50"), w.last())
 end
-function T.button_lists_stay_short_in_chat()
+function T.buttons_answer_in_the_window_only()
     local w = boot({ bag = { slot(0, "Wood", 50) }, chests = {} })
     w.press("F8")
     assert(w.last() == "host: host > Update my keep list: added 1 kind of item", w.last())
+    local said = #w.said
     w.bag[1].count = 20 w.click("mine")
-    assert(w.last() == "host: host > Show my keep list: 1 missing", w.last())
+    assert(#w.said == said, "the window is enough")
     assert(table.concat(w.panel, "|") == "title=1 missing|missing=Missing (1)|text=Wood 20/50", table.concat(w.panel, "|"))
 end
 function T.update_adds_new_items_and_leaves_ranges_alone()
@@ -403,19 +433,6 @@ function T.keep_list_saves_after_the_last_click()
     w.click("edit", "inventory")
     assert(not w.rows)
 end
-function T.keep_list_puts_problems_first_and_counts_live()
-    local w = boot({ bag = { slot(0, "A", 5), slot(1, "B", 5), slot(2, "C", 5) }, chests = {} })
-    w.press("F8") w.bag[2].count, w.bag[3].count = 9, 1
-    w.click("edit")
-    assert(w.rows[1].name == "C" and w.rows[2].name == "B" and w.rows[3].name == "A")
-    w.run(50)
-    assert(w.updates == nil, "nothing to draw while the counts stay the same")
-    w.bag[3].count = 5 w.run()
-    assert(w.updates == 1 and w.rows[1].name == "C" and w.rows[1].have == 5)
-    w.rows = nil w.bag[3].count = 6 w.run() w.bag[3].count = 7 w.run()
-    assert(w.updates == 2, "counting stops after the window closed")
-end
--- Two PCs: the first world is the host, the second the friend's PC that joined it.
 local function two_pcs(pc_version)
     local function world()
         return { bag = { slot(0, "Wood", 50), slot(1) }, chests = {
@@ -433,6 +450,41 @@ local function two_pcs(pc_version)
     function pc.ask(...) pc.click(...) host.run() pc.run(2) end
     return host, pc
 end
+function T.items_are_added_one_by_one()
+    local w = boot({ bag = { slot(0, "Wood", 50), slot(1, "Stone", 5), slot(2, "Arrow", 9), slot(3, "Money", 3) }, chests = {} })
+    w.type(w.me, "!keep wood 20 80") w.click("edit") w.click("pick")
+    assert(w.content.title == "Add items: Default" and #w.rows == 2 and w.rows[1].name == "Arrow" and w.rows[2].name == "Stone")
+    w.row("pick", 2) w.row("pick", 1) w.row("pick", 1) w.run()
+    assert(w.list("host") == "Stone = 5;Wood = 20-80;", w.list("host"))
+    w.click("pick", "inventory") assert(#w.rows == 1)
+    w.bag[3].count, w.bag[3].item = 0, nil w.run() w.row("pick", 1) w.run()
+    assert(w.list("host") == "Stone = 5;Wood = 20-80;", "nothing left to add")
+    w.bag[3].count, w.bag[3].item = 4, "Arrow" w.run() w.row("pick", 1) w.click("edit", "inventory")
+    assert(w.content.title == "Keep list: Default" and #w.rows == 3 and w.rows[1].min == 4, "saved before the list opens")
+    w.row("drop", 1) w.click("pick", "inventory") w.click("keep", "inventory")
+    assert(w.content.title == "Add items: Default" and #w.rows == 0 and w.list("host") == "Arrow = 4;Stone = 5;Wood = 20-80;", w.list("host"))
+end
+function T.items_are_added_one_by_one_from_another_pc()
+    local host, pc = two_pcs()
+    pc.ask("edit") pc.ask("pick") assert(#pc.rows == 1 and pc.content.title == "Add items: Default")
+    pc.row("pick", 1) pc.ask("edit") assert(host.list("friend") == "Wood = 50;" and #pc.rows == 1 and #pc.sent == 0, host.list("friend"))
+    local w = boot({ bag = { slot(0, "Wood", 50) }, chests = {} })
+    w.host = false w.click("edit") w.click("pick") w.row("pick", 1) w.run()
+    assert(w.list("host") == "Wood = 50;" and w.sent[#w.sent] == "!keep #Wood 50", w.sent[#w.sent])
+end
+function T.keep_list_puts_problems_first_and_counts_live()
+    local w = boot({ bag = { slot(0, "A", 5), slot(1, "B", 5), slot(2, "C", 5) }, chests = {} })
+    w.press("F8") w.bag[2].count, w.bag[3].count = 9, 1
+    w.click("edit")
+    assert(w.rows[1].name == "C" and w.rows[2].name == "B" and w.rows[3].name == "A")
+    w.run(50)
+    assert(w.updates == nil, "nothing to draw while the counts stay the same")
+    w.bag[3].count = 5 w.run()
+    assert(w.updates == 1 and w.rows[1].name == "C" and w.rows[1].have == 5)
+    w.rows = nil w.bag[3].count = 6 w.run() w.bag[3].count = 7 w.run()
+    assert(w.updates == 2, "counting stops after the window closed")
+end
+-- Two PCs: the first world is the host, the second the friend's PC that joined it.
 function T.linked_pc_shows_the_hosts_panels()
     local host, pc = two_pcs()
     pc.ask("stock", "inventory")
@@ -446,7 +498,7 @@ function T.linked_pc_shows_the_hosts_panels()
     pc.row("maxup", 1) pc.run() host.run(2)
     assert(host.list_file("request_R1") == "Wood = 60-70;")
     pc.ask("storage") assert(host.chests[1].name == "[S] Wood" and pc.panel[#pc.panel]:find("now '[S] Wood'", 1, true))
-    assert(host.last():find("^friend: friend > Name it"), "one line in chat, like on the host")
+    assert(#host.said == 0 and host.last():find("^friend > Name it"), "not in chat")
     pc.window = nil pc.run() assert(pc.rows == nil, "closing the chest closes the panel")
     host.type(host.friend, "!stock") pc.run(2) assert(pc.rows == nil)
 end
@@ -677,7 +729,9 @@ function T.restocks_when_coming_home_if_wanted()
     w.click("edit") w.click("auto")
     assert(panel_buttons(w):find("home: on", 1, true) and w.content.lines[#w.content.lines].buttons[1].active, panel_buttons(w))
     assert(trip(100) == 20, "a short walk outside does not count")
-    assert(trip(700) == 50 and #w.said == 1 and w.last():find("Restock: 0 items stored, 30 taken"), w.last())
+    assert(trip(700) == 50 and #w.said == 0, "silent when everything was there")
+    w.chests[1].slots[1].count, w.chests[2].slots[1].count, w.chests[2].slots[1].item = 10, 0, nil assert(trip(700) == 30 and #w.said == 1 and w.last():find("Not in storage: Wood x20"), w.last())
+    w.chests[1].slots[1].item, w.chests[1].slots[1].count = "Wood", 500 w.bag[1].count = 50
     w.in_base = false w.run(700) w.said = {} w.in_base = true w.run(100)
     assert(#w.said == 0, "silent when there is nothing to do")
     w.chests = {} assert(trip(700) == 20 and #w.said == 0)

@@ -39,6 +39,9 @@ return {
     automation = true,
     automation_seconds = 10,
 
+    -- Also moves what workbenches, furnaces and other machines made to the storage chests of their base.
+    empty_machines = true,
+
     -- Slots for newly built chests. Vanilla: 10, 24, 40, 54.
     bigger_chests = true,
     chest_slots = {

@@ -58,6 +58,28 @@ function T.reads_bag_and_chest()
     assert(chest.name == "ore [D]" and chest.base == G.base_of(p) and G.open(chest))
     assert(chest.off.Food and not chest.individual and chest.slots[1].item == "Stone")
 end
+function T.machines_only_show_what_they_made()
+    local find = FindAllOf
+    local function machine(fields)
+        for _, get in ipairs({ "GetBaseCampIdBelongTo", "GetModelInstanceId", "GetInstanceId" }) do fields[get] = model[get] end
+        return obj(fields)
+    end
+    local shared = container(20, { item_slot("Ore", 9), item_slot("Ingot", 4) })
+    local bench = machine({ GetItemContainerModule = function() return { GetContainer = function() return shared end } end,
+        GetSlotIndexProductOut = function() return OUT or 1 end })
+    local crusher = machine({ GetOutputContainer = function() return container(21, { item_slot("Sand", 2), item_slot(nil, 0) }) end })
+    FindAllOf = function(class)
+        return class == "PalMapObjectConvertItemModel" and { bench } or class == "PalMapObjectRecyclerModel" and { crusher } or nil
+    end
+    local found = {}
+    for _, m in ipairs(G.machines({})) do found[m.class] = m end
+    FindAllOf = find
+    local one, two = found.PalMapObjectConvertItemModel, found.PalMapObjectRecyclerModel
+    assert(G.open_machine(one) and #one.slots == 1 and one.slots[1].item == "Ingot" and one.slots[1].index == 1 and one.slots[1].container.A == 20)
+    assert(G.open_machine(two) and #two.slots == 2 and two.slots[1].item == "Sand")
+    OUT = -1 assert(not G.open_machine(one)) OUT = nil
+    bench.IsValid = function() return false end assert(not G.open_machine(one) and #one.slots == 0)
+end
 function T.other_guild_base_is_refused()
     GUILD = 4
     local base = G.base_of(G.player(controller))

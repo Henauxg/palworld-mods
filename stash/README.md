@@ -39,7 +39,7 @@ A Palworld mod (UE4SS Lua) that sorts your inventory into base chests. It runs o
 
 Refill tops an item up to its minimum. Deposit stores what is above its maximum. Nothing moves in between.
 
-"Keep list" opens a panel with each item's icon, what you carry, and its minimum and maximum. The amount you carry is orange when there is too little, yellow when there is too much, and green when it is fine. The panel saves one second after the last click, and each click goes to the next round number. "Add what I carry" adds new items. Click "Keep list" again or Close to close the panel.
+"Keep list" opens a panel with each item's icon, what you carry, and its minimum and maximum. The amount you carry is orange when there is too little, yellow when there is too much, and green when it is fine. The panel saves one second after the last click, and each click goes to the next round number. "Add items" shows what you carry that is not in the list yet. Click Add next to an item to put it in the list with the amount you carry, and click it again to take it back. "Add all of these" adds everything at once, like F8. Click "Keep list" again or Close to close the panel.
 
 The buttons at the top of the panel switch between keep lists. Every action uses the list you chose last. The extra lists are named in `keep_lists` in `data\config.lua`.
 
@@ -64,7 +64,7 @@ Every base is separate. The mod never moves items from one base to another.
 
 Chat commands work for players who don't have the mod. Each player has their own keep list.
 
-Answers start with the player's name and the action. A button puts the details in the window and one line in chat. Only that player sees them. Set `announce = true` in `data\config.lua` to also give the other players one short line when someone deposits, refills or saves a list. Chat lines have a single colour, so the coloured version is in the window, under the buttons.
+Answers start with the player's name and the action. A button, or a key while the inventory or a chest is open, shows its answer only in that window. A key without a window gives one line in chat, and so does a chat command. Only that player sees it. Set `announce = true` in `data\config.lua` to also give the other players one short line when someone deposits, refills or saves a list. Besides that, chat only gets a line when the stock is low, when the versions differ, and when the restock at home misses something.
 
 The inventory and chest windows have buttons for these actions, with their keys. Long answers open beside the buttons. Click Close to close them. "Replace with what it holds" needs a second click within 5 seconds. Set `enabled = false` under `buttons` in `data\config.lua` to remove them.
 
@@ -80,6 +80,8 @@ Chests are set up by their custom name:
 - `[IN]`: input. It is emptied into the `[S]` chests of the same base every 10 seconds.
 - `[R]`: requester. It is filled from the `[S]` chests up to the minimums in its own list, and what is above the maximums goes back to the `[S]` chests. Put the items and quantities you want in it, then press F5 while it is open. Change the numbers in Chest setup.
 - `[P]`: personal. It holds one player's gold and needs their name, for example `[P] Alex`. Nothing else touches it.
+
+What workbenches, furnaces, mining sites and other machines made also goes to the `[S]` chests of their base, every 10 seconds. Their materials stay. What no `[S]` chest accepts stays in the machine. Set `empty_machines = false` in `data\config.lua` to turn this off.
 
 An `[R]` chest without a saved list is left alone. So is one the host has open. The mod can't see which chests other players have open, so extra items stay at least 10 seconds before they leave. A player who changes a list from another PC has to save it within that time.
 

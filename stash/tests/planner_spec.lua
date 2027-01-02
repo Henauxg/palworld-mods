@@ -96,6 +96,10 @@ function T.editor_clicks_keep_min_below_max()
     P.edit(row, "minup") assert(row.min == 150 and row.max == nil)
     P.edit(row, "nomax") assert(row.max == 150)
     P.edit(row, "drop") assert(row.dropped) P.edit(row, "drop") assert(not row.dropped)
+    row = { have = 7 }
+    P.edit(row, "pick") assert(row.min == 7 and row.max == 7 and not row.dropped)
+    P.edit(row, "pick") assert(row.dropped) row.have = 9
+    P.edit(row, "pick") assert(row.min == 9 and not row.dropped)
 end
 function T.tidy_prefers_exact_then_narrow_then_fullest()
     local function s(item, count) return { item = item, count = count or 0, max = 100 } end

@@ -6,6 +6,7 @@ return {
     mine = "Show my keep list",
     keep = "Update my keep list",
     edit = "Keep list",
+    pick = "Add items",
     use = "Switch keep list",
     stock = "Base stock",
     stockof = "Base stock",

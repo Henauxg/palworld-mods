@@ -42,6 +42,13 @@ panels.define({
             { width = 54, button = "nomax", label = "no max", gap = 2 },
             { width = 26, button = "drop", label = "x", gap = 6 },
         },
+        pick = {
+            { width = 30, icon = true },
+            { width = 270, value = "name", gap = 4, wrap = true },
+            { width = 80, value = "have" },
+            { width = 80, button = "pick", label = "Add", gap = 6 },
+            { width = 90, value = "min", gap = 6 },
+        },
         stock = {
             { width = 30, icon = true },
             { width = 152, value = "name", gap = 4, wrap = true },

@@ -12,6 +12,16 @@ local CHEST_MODEL, FEED_BOX_MODEL = "PalMapObjectItemChestModel", "PalMapObjectP
 local CHEST_BLUEPRINT = "/Game/Pal/Blueprint/MapObject/BuildObject/BP_BuildObject_%s.BP_BuildObject_%s"
 local CHEST_COMPONENT = "_C:PalMapObjectItemChestParameter_GEN_VARIABLE"
 local FILTER_CATEGORY, FILTER_INDIVIDUAL = 0, 1
+
+-- By class: returns the container with what a machine made, and the index of the slot when the materials are in it too.
+local MACHINES = {
+    PalMapObjectConvertItemModel = function(model)
+        return model:GetItemContainerModule():GetContainer(), model:GetSlotIndexProductOut()
+    end,
+    PalMapObjectProductItemModel = function(model) return model:GetItemContainer() end,
+    PalMapObjectMultiProductModel = function(model) return model:GetItemContainer() end,
+    PalMapObjectRecyclerModel = function(model) return model:GetOutputContainer() end,
+}
 local DEFAULT_LONGEST_NAME = 24
 
 local function name_set(array)
@@ -74,9 +84,10 @@ function G.set_icon(image, item)
     image:SetBrushFromSoftTexture(data.IconTexture, false)
 end
 
-local function read_slots(container)
+-- Without `only`, an index, all the slots.
+local function read_slots(container, only)
     local slots, id = {}, guid(container:GetId().ID)
-    for index = 0, container:Num() - 1 do
+    for index = only or 0, only or container:Num() - 1 do
         local object = container:Get(index)
         if valid(object) then
             local count = object:GetStackCount()
@@ -104,9 +115,10 @@ end
 -- FindAllOf walks every object in the game, so it only runs again after a chest was created.
 local models, fresh = {}, {}    -- by class
 function G.watch_chests()
-    for _, class in ipairs({ CHEST_MODEL, FEED_BOX_MODEL }) do
-        NotifyOnNewObject("/Script/Pal." .. class, function() fresh[class] = false end)
-    end
+    local function watch(class) NotifyOnNewObject("/Script/Pal." .. class, function() fresh[class] = false end) end
+    watch(CHEST_MODEL)
+    watch(FEED_BOX_MODEL)
+    for class in pairs(MACHINES) do watch(class) end
 end
 
 local function models_of(class)
@@ -153,6 +165,30 @@ function G.feed_boxes(world)
     local boxes = in_bases(world, FEED_BOX_MODEL)
     for _, box in ipairs(boxes) do box.feed = true end
     return boxes
+end
+
+-- Workbenches, furnaces and other machines that make items, in any base.
+function G.machines(world)
+    local found = {}
+    for class in pairs(MACHINES) do
+        for _, machine in ipairs(in_bases(world, class)) do
+            machine.class = class
+            found[#found + 1] = machine
+        end
+    end
+    return found
+end
+
+-- Adds the slots with what the machine made. Returns false when it has none.
+function G.open_machine(machine)
+    local ok, problem = pcall(function()
+        machine.slots = {}
+        if not valid(machine.model) then return end
+        local container, index = MACHINES[machine.class](machine.model)
+        if valid(container) and (not index or index >= 0) then machine.slots = read_slots(container, index) end
+    end)
+    if not ok then G.log("could not read a machine (" .. machine.class .. "): " .. tostring(problem)) end
+    return ok and #machine.slots > 0
 end
 
 -- Adds the slots and filter to a chest. Returns false if the chest can't be read.

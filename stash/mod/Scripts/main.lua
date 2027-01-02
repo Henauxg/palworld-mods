@@ -15,6 +15,7 @@ local MOVES_PER_TICK = 8
 local SETTLE_TICKS = 5        -- wait before counting what really moved
 local RESIZE_TICKS = 3
 local PAUSE_TICKS = 600       -- rest for a chest when the game refused all its moves
+local MACHINE_TRIES = 3       -- a machine can make new items before the count, which looks like a refusal
 local SWEEP_TICKS = math.max(1, config.automation_seconds) * 1000 // TICK_MS
 local GOLD = "Money"
 local CHAT_DELAY_TICKS = 3    -- the game drops an answer sent while it still handles the typed message
@@ -50,8 +51,9 @@ local TRAVEL_NAMES = DATA .. "../../Travel/data/bases.txt"
 local tick = 0
 local requests = {}           -- { command, controller, name, panel, due }; keys, buttons and chat add to it, the game thread empties it
 local jobs = {}               -- running jobs by owner key
-local waiting = {}            -- input and requester chests left to serve in this sweep
+local waiting = {}            -- input and requester chests, and machines, left to serve in this sweep
 local paused_until = {}       -- by chest key
+local refusals = {}           -- by machine key: how many times in a row it kept its items
 local outbox, next_say = {}, 0   -- { controller, text }: chat commands this PC still has to send to the host
 local side                    -- the open side panel, see show_panel
 local views = {}              -- the panel each player on another PC has from this host, by player key: { kind, window, path }
@@ -76,9 +78,9 @@ local function is_linked(player)
 end
 
 -- Answers the player. Chat gets one line, or a block between dashes when `answer.block` is set.
--- After a button the details go to the window, and chat only gets the summary.
--- answer: { style, summary, sections, block, subject, news, quiet }. A section is { style, text, items, window_only }.
--- `quiet` leaves chat out after a button. Only the host can write in chat, so `player.remote` always leaves it out.
+-- After a button, and after a key while a window with the buttons is open, the answer only shows in that window.
+-- answer: { style, summary, sections, block, subject, news }. A section is { style, text, items, window_only }.
+-- Only the host can write in chat, so `player.remote` always leaves it out.
 local function report(player, answer)
     local title = player.name .. " > " .. labels[player.command]
     local line = title .. ": " .. answer.summary
@@ -92,8 +94,10 @@ local function report(player, answer)
             details[#details + 1] = section.text .. ": " .. table.concat(section.items, ", ")
         end
     end
-    if player.remote or answer.quiet and player.panel then return end
-    if answer.block and #details > 0 then
+    if player.remote then return end
+    if player.panel then
+        game.log(line)
+    elseif answer.block and #details > 0 then
         local heading = title .. (answer.subject and ": " .. answer.subject or "")
         game.tell(player, DASHES .. " " .. heading .. " " .. DASHES .. "\n" .. table.concat(details, "\n") .. "\n" .. LAST_LINE)
     else
@@ -106,7 +110,7 @@ local function report(player, answer)
     end
 end
 
--- An automatic restock stays silent when it can't run.
+-- An automatic restock stays silent when it can't run, and when nothing is missing.
 local function refuse(player, text)
     if not player.automatic then report(player, { style = "problem", summary = text }) end
 end
@@ -300,7 +304,7 @@ function commands.restock(player)
     if not keep then return refuse_without_list(player) end
     store_extra(player, keep, function(stored, left)
         take_missing(player, keep, function(taken, missing)
-            if player.automatic and stored == 0 and taken == 0 then return end
+            if player.automatic and not next(missing) then return end
             report_moves(player, stored .. " items stored, " .. taken .. " taken", left, missing)
         end)
     end)
@@ -325,7 +329,7 @@ local function report_added(player, added, shown, nothing)
 end
 
 local function report_carried(player, added)
-    report_added(player, added, showing(player, "edit"), "you carry nothing new")
+    report_added(player, added, showing(player, "edit") or showing(player, "pick"), "you carry nothing new")
 end
 
 -- Finds the item a player means among the ids in `known`. The mod itself sends "#" and the item's id.
@@ -380,6 +384,7 @@ function commands.keep(player, text)
         report(player, { style = "good", summary = table.concat(done, ", "), news = true })
     end
     reopen(player, "edit")
+    reopen(player, "pick")
 end
 
 -- `text` is a list's number, or the start of its name.
@@ -406,7 +411,7 @@ function commands.help(player)
     for i, entry in ipairs(KEYS) do keys[i] = config.keys[entry[1]] .. " " .. labels[entry[2]] end
     for command in pairs(commands) do typed[#typed + 1] = config.chat_prefix .. command end
     table.sort(typed)
-    report(player, { style = "title", summary = "change them in data\\config.lua", block = true, quiet = true, sections = {
+    report(player, { style = "title", summary = "change them in data\\config.lua", block = true, sections = {
         { style = "ok", text = "Keys", items = keys }, { style = "ok", text = "Chat", items = typed } } })
 end
 
@@ -913,6 +918,16 @@ local function queue_sweep(player)
         amounts[box.base] = amounts[box.base] or load_amounts(feed_path(box.base))
         if next(amounts[box.base]) and tick >= (paused_until[box.key] or 0) then waiting[#waiting + 1] = box end
     end
+    local bases = {}
+    for _, machine in ipairs(config.empty_machines and game.machines(player.pawn) or {}) do
+        if tick >= (paused_until[machine.key] or 0) then
+            if not bases[machine.base] then
+                bases[machine.base] = { base = machine.base, machines = {} }
+                waiting[#waiting + 1] = bases[machine.base]
+            end
+            table.insert(bases[machine.base].machines, machine)
+        end
+    end
 end
 
 -- What to keep in a feed box: the base's amounts of the food its filter accepts.
@@ -948,8 +963,44 @@ local function has_settled_extra(chest, least, most)
     return settled
 end
 
+-- Moves what the machines of a base made to its storage.
+local function empty_machines(player, group)
+    local products, before = {}, {}
+    for _, machine in ipairs(group.machines) do
+        if game.open_machine(machine) then
+            before[machine] = sum(machine.slots)
+            for _, slot in ipairs(machine.slots) do
+                slot.machine = machine
+                products[#products + 1] = slot
+            end
+        end
+    end
+    if not next(planner.totals(products)) then return end
+    local moves = planner.deposit(products, storage_near(player, group), {}, function(item)
+        return game.categories_of(player.pawn, item)
+    end)
+    if #moves == 0 then return end
+    start(AUTOMATION, player.controller, moves, function()
+        local checked = {}
+        for _, move in ipairs(moves) do
+            local machine = move.from.machine
+            if not checked[machine] then
+                checked[machine] = true
+                local left = game.open_machine(machine) and sum(machine.slots) or 0
+                refusals[machine.key] = left >= before[machine] and (refusals[machine.key] or 0) + 1 or nil
+                if refusals[machine.key] == MACHINE_TRIES then
+                    refusals[machine.key], paused_until[machine.key] = nil, tick + PAUSE_TICKS
+                    game.log(string.format("a machine (%s) keeps its %s (%d before, %d after); trying again later",
+                        machine.class, move.item, before[machine], left))
+                end
+            end
+        end
+    end)
+end
+
 -- Plans one chest at a time, so each plan sees the result of the previous one.
 local function serve(player, chest)
+    if chest.machines then return empty_machines(player, chest) end
     if game.locked_for(chest, player) or not game.open(chest) then return end
     local requester = not chest.feed and kind(chest) == "requester"
     local wanted = {}
@@ -1080,15 +1131,29 @@ local function open_keep_list(player, window)
     end
     lines[#lines + 1] = { style = "text", text = #rows > 0
         and "Auto-refill goes up to Min. Auto-deposit stores what is above Max."
-        or "This list is empty. Click Add what I carry to fill it." }
+        or "This list is empty. Click Add items to fill it." }
     local auto = restocks_at_home(player)
     lines[#lines + 1] = { buttons = { { command = "auto", active = auto and not player.remote,
         text = labels.auto .. ": " .. (player.remote and "switch" or auto and "on" or "off") } } }
     show_panel(player, "edit", window, {
         title = labels.edit .. ": " .. name,
-        buttons = { { command = "keep", text = "Add what I carry" }, { command = "close" } },
+        buttons = { { command = "pick" }, { command = "close" } },
         lines = lines, layout = "range", rows = rows,
     }, { path = keep_path(player), list = id })
+end
+
+-- What the player carries that is not in their keep list yet, to add one by one.
+local function open_picker(player, window)
+    local id, name = active_list(player)
+    local keep, rows = load_ranges(keep_path(player)) or {}, {}
+    for item, count in pairs(planner.totals(read_bag(player))) do
+        if not keep[item] then rows[#rows + 1] = { item = item, name = game.item_name(player.pawn, item), have = count } end
+    end
+    show_panel(player, "pick", window, { title = labels.pick .. ": " .. name,
+        buttons = { { command = "keep", text = "Add all of these" }, { command = "edit", text = "Back to the list" } },
+        lines = { { style = "text", text = #rows == 0 and "Everything you carry is in the list already."
+            or "Add puts an item in the list with the amount you carry. Click it again to take it back." } },
+        layout = "pick", rows = sorted_rows(rows), search = #rows > 0, headings = { min = "In the list" } }, { path = keep_path(player), list = id })
 end
 
 -- The [R] chest's own list. Returns the lines above its rows.
@@ -1205,7 +1270,10 @@ local function count_chest(player)
     end
 end
 
-PANELS.edit = { open = open_keep_list, save = save_ranges, count = function(player) return planner.totals(read_bag(player)) end }
+local function count_bag(player) return planner.totals(read_bag(player)) end
+
+PANELS.edit = { open = open_keep_list, save = save_ranges, count = count_bag }
+PANELS.pick = { open = open_picker, save = save_ranges, count = count_bag }
 PANELS.setup = { open = open_setup, save = save_ranges, count = count_chest }
 PANELS.stock = { open = open_stock, save = save_amounts, host_only = true }
 PANELS.feed = { open = open_feed, save = save_amounts, host_only = true }
@@ -1233,7 +1301,7 @@ end
 
 local function on_row(action, index)
     local row = side and side.rows[index]
-    if not row then return end
+    if not row or action == "pick" and row.have == 0 then return end
     planner.edit(row, action)
     side.changed[index], side.due = true, tick + SAVE_EDITS_TICKS
     ui.show_rows({ [index] = row })
@@ -1306,6 +1374,7 @@ local function update_remote_keep(player)
     send_ranges(player.controller, ranges, id)
     report_carried(player, added)
     reopen(player, "edit")
+    reopen(player, "pick")
 end
 
 local function use_remote_list(player, text)
@@ -1326,6 +1395,7 @@ end
 
 local function handle(request)
     local controller, command = request.controller or game.local_controller(), request.command
+    if request.key and config.buttons.enabled then request.panel = ui.visible_window() end
     if not game.valid(controller) then return end
     local player = game.player(controller)
     if not player then return end
@@ -1541,7 +1611,7 @@ end
 
 local function bind(key, command)
     RegisterKeyBind(assert(Key[key], "unknown key " .. key), function()
-        requests[#requests + 1] = { command = command }
+        requests[#requests + 1] = { command = command, key = true }
     end)
 end
 
